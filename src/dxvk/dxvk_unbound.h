@@ -43,7 +43,28 @@ namespace dxvk {
      * \returns Dummy sampler descriptor
      */
     VkSampler samplerHandle();
-    
+
+    /**
+     * \brief Dummy image view (Android port)
+     *
+     * For drivers without VK_EXT_robustness2 null descriptors (Arm's Mali
+     * drivers): a 1x1 zero image of a compatible type. The first call for
+     * an image type clears it through the given context.
+     * \param [in] ctx Context to initialize the image with
+     * \param [in] type View type the descriptor expects
+     * \returns Dummy image view handle
+     */
+    VkImageView imageViewHandle(DxvkContext* ctx, VkImageViewType type);
+
+    /**
+     * \brief Dummy texel buffer view (Android port)
+     *
+     * R32_UINT view of the dummy buffer, for drivers without null
+     * descriptors.
+     * \returns Dummy buffer view handle
+     */
+    VkBufferView bufferViewHandle();
+
   private:
     
     DxvkDevice*             m_device;
@@ -54,6 +75,12 @@ namespace dxvk {
     dxvk::mutex             m_mutex;
     Rc<DxvkSampler>         m_sampler;
     Rc<DxvkBuffer>          m_buffer;
+
+    std::atomic<VkImageView> m_viewHandles[VK_IMAGE_VIEW_TYPE_CUBE_ARRAY + 1] = { };
+    Rc<DxvkImage>           m_images[3];  // 1D, 2D (cube compatible, 6 layers), 3D
+    Rc<DxvkImageView>       m_imageViews[3];
+    std::atomic<VkBufferView> m_bufferViewHandle = { VK_NULL_HANDLE };
+    Rc<DxvkBufferView>      m_bufferView;
     
     Rc<DxvkSampler> createSampler();
     

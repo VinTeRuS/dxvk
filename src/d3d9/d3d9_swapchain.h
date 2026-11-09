@@ -197,6 +197,10 @@ namespace dxvk {
 
     void RecreateSwapChain();
 
+#ifdef __ANDROID__
+    bool AndroidWindowResized();
+#endif
+
     void CreatePresenter();
 
     VkResult CreateSurface(VkSurfaceKHR* pSurface);

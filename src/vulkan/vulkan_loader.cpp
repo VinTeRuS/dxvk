@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <tuple>
 
 #include "vulkan_loader.h"
@@ -10,6 +11,18 @@
 namespace dxvk::vk {
 
   static std::pair<HMODULE, PFN_vkGetInstanceProcAddr> loadVulkanLibrary() {
+#ifdef __ANDROID__
+    // Android port: the host may have loaded a bundled driver (Turnip via adrenotools on Adreno) and passes its
+    // vkGetInstanceProcAddr as a hex address.
+    if (const char* gipa = std::getenv("DXVK_VK_GIPA")) {
+      auto proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(std::strtoull(gipa, nullptr, 16));
+      if (proc) {
+        Logger::info(str::format("Vulkan: using the host's vkGetInstanceProcAddr @ ", gipa));
+        return std::make_pair(HMODULE(nullptr), proc);
+      }
+    }
+#endif
+
     static const std::array<const char*, 2> dllNames = {{
 #ifdef _WIN32
       "winevulkan.dll",

@@ -27,8 +27,17 @@ namespace dxvk {
       m_info.debugName = nullptr;
     }
 
-    // Create and assign actual buffer resource
-    assignStorage(allocateStorage());
+    // Create and assign actual buffer resource. A failed allocation throws (D3D9 turns that into an error code)
+    // instead of dereferencing a null storage; the allocator must not keep a pointer to the half-built buffer.
+    Rc<DxvkResourceAllocation> storage = allocateStorage();
+
+    if (unlikely(!storage)) {
+      m_allocator->unregisterResource(this);
+      throw DxvkError(str::format("DxvkBuffer: Failed to create buffer, size ", createInfo.size,
+        ", usage ", std::hex, createInfo.usage, ", memory flags ", memFlags));
+    }
+
+    assignStorage(std::move(storage));
   }
 
 

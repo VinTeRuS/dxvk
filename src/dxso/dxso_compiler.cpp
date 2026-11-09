@@ -450,8 +450,13 @@ namespace dxvk {
   }
 
 
+  // Android port: GPUs without shaderClipDistance (Mali) crash compiling ClipDistance outputs; user clip planes are
+  // then ignored. Set by D3D9DeviceEx from the device features.
+  bool g_dxsoNoClipDistance = false;
+
   void DxsoCompiler::emitVsInit() {
-    m_module.enableCapability(spv::CapabilityClipDistance);
+    if (!g_dxsoNoClipDistance)
+      m_module.enableCapability(spv::CapabilityClipDistance);
 
     // Only VS needs this, because PS has
     // non-indexable specialized output regs
@@ -3662,7 +3667,8 @@ void DxsoCompiler::emitControlFlowGenericLoop(
       m_vs.functionId, 0, nullptr);
     this->emitLinkerOutputSetup();
 
-    this->emitVsClipping();
+    if (!g_dxsoNoClipDistance)
+      this->emitVsClipping();
 
     this->emitFunctionEnd();
   }

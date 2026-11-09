@@ -33,6 +33,8 @@
 
 namespace dxvk {
 
+  extern bool g_dxsoNoClipDistance;  // dxso_compiler.cpp
+
   D3D9DeviceEx::D3D9DeviceEx(
           D3D9InterfaceEx*       pParent,
           D3D9Adapter*           pAdapter,
@@ -69,6 +71,8 @@ namespace dxvk {
 
     if (canSWVP)
       Logger::info("D3D9DeviceEx: Using extended constant set for software vertex processing.");
+
+    g_dxsoNoClipDistance = !m_dxvkDevice->features().core.features.shaderClipDistance;
 
     if (m_dxvkDevice->isDebugEnabled())
       m_annotation = new D3D9UserDefinedAnnotation(this);
@@ -4511,7 +4515,8 @@ namespace dxvk {
     enabled.core.features.shaderCullDistance = VK_TRUE;
 
     // Ensure we support real BC formats and unofficial vendor ones.
-    enabled.core.features.textureCompressionBC = VK_TRUE;
+    // Android port: optional, GPUs without BC (Mali) get DXT decoded by the application.
+    enabled.core.features.textureCompressionBC = supported.core.features.textureCompressionBC;
 
     // SM2 level hardware
     enabled.core.features.occlusionQueryPrecise = VK_TRUE;
@@ -6327,6 +6332,14 @@ namespace dxvk {
 
     pResource->ClearDirtyBoxes();
     pResource->ClearNeedsUpload();
+
+    // Same conditions as tossing the staging buffer of a default pool texture on unlock.
+    if (m_d3d9Options.freeManagedCopies
+     && pResource->GetMapMode() == D3D9_COMMON_TEXTURE_MAP_MODE_BACKED
+     && !pResource->IsDynamic()
+     && !pResource->IsAnySubresourceLocked()
+     && pResource->GetFormatMapping().ConversionFormatInfo.FormatType == D3D9ConversionFormat_None)
+      pResource->DestroyBuffer();
   }
 
 

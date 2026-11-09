@@ -905,6 +905,12 @@ namespace dxvk {
       const VkImageSubresourceRange&  subresources,
             VkImageLayout             initialLayout);
 
+    // Android port: dummy resources for unbound slots on drivers without null descriptors.
+    VkImageView nullImageView(VkImageViewType type);
+    VkImageLayout nullImageLayout() const;
+    VkBufferView nullBufferView();
+    VkBuffer nullBuffer();
+
     /**
      * \brief Initializes sparse image
      *

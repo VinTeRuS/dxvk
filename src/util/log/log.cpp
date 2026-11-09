@@ -109,8 +109,13 @@ namespace dxvk {
 #endif
         }
 
-        if (m_fileStream)
+        if (m_fileStream) {
           m_fileStream << adjusted;
+#ifdef __ANDROID__
+          // Android: the process often dies from a crash (or is killed) right after the interesting message.
+          m_fileStream.flush();
+#endif
+        }
       }
     }
   }

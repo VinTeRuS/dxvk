@@ -1,3 +1,5 @@
+#include <chrono>
+#include <atomic>
 #include <algorithm>
 
 #include "dxvk_device.h"
@@ -54,17 +56,29 @@ namespace dxvk {
   }
 
 
+  // Android port diagnostics (DXVK_PRESENT_STATS): where an application-side acquire waits.
+  std::atomic<uint64_t> g_acqFenceUs{0}, g_acqCallUs{0}, g_acqSlow{0}, g_preAcqUs{0}, g_preFenceUs{0};
+  static uint64_t nowUs() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+
   VkResult Presenter::acquireNextImage(PresenterSync& sync, uint32_t& index) {
     PresenterSync& semaphores = m_semaphores.at(m_frameIndex);
     sync = semaphores;
 
     // Don't acquire more than one image at a time
     if (m_acquireStatus == VK_NOT_READY) {
+      uint64_t t0 = nowUs();
       waitForSwapchainFence(semaphores);
+      uint64_t t1 = nowUs();
 
       m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
         m_swapchain, std::numeric_limits<uint64_t>::max(),
         sync.acquire, VK_NULL_HANDLE, &m_imageIndex);
+      g_acqFenceUs += t1 - t0;
+      g_acqCallUs += nowUs() - t1;
+      g_acqSlow += 1;
     }
 
     if (m_acquireStatus != VK_SUCCESS && m_acquireStatus != VK_SUBOPTIMAL_KHR)
@@ -122,11 +136,15 @@ namespace dxvk {
     m_frameIndex %= m_semaphores.size();
 
     PresenterSync& nextSync = m_semaphores.at(m_frameIndex);
+    uint64_t t0 = nowUs();
     waitForSwapchainFence(nextSync);
+    uint64_t t1 = nowUs();
 
     m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
       m_swapchain, std::numeric_limits<uint64_t>::max(),
       nextSync.acquire, VK_NULL_HANDLE, &m_imageIndex);
+    g_preFenceUs += t1 - t0;
+    g_preAcqUs += nowUs() - t1;
 
     return status;
   }

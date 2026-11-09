@@ -139,6 +139,10 @@ namespace dxvk {
     /// How much virtual memory will be used for textures (in MB).
     int32_t textureMemory;
 
+    /// Drop the system memory copy of a managed texture once it is on the GPU (a later lock reads it back).
+    /// On phones GPU memory is system memory, so the copy doubles the RAM every managed texture takes.
+    bool freeManagedCopies;
+
     /// Shader dump path
     std::string shaderDumpPath;
 

@@ -1,8 +1,18 @@
 #pragma once
 
+#include "../util/thread.h"
+
 #include "d3d9_include.h"
 
 namespace dxvk {
+
+  // Android port: the engine drives the device from several threads; on big.LITTLE phones the spinning waiters
+  // burn whole cores the main thread and the audio mixer need. A sleeping recursive mutex instead.
+#ifdef __ANDROID__
+  using D3D9DeviceMutex = dxvk::recursive_mutex;
+#else
+  using D3D9DeviceMutex = sync::RecursiveSpinlock;
+#endif
 
   /**
    * \brief Device lock
@@ -19,7 +29,7 @@ namespace dxvk {
     D3D9DeviceLock()
       : m_mutex(nullptr) { }
 
-    D3D9DeviceLock(sync::RecursiveSpinlock& mutex)
+    D3D9DeviceLock(D3D9DeviceMutex& mutex)
       : m_mutex(&mutex) {
       mutex.lock();
     }
@@ -45,7 +55,7 @@ namespace dxvk {
 
   private:
 
-    sync::RecursiveSpinlock* m_mutex;
+    D3D9DeviceMutex* m_mutex;
 
   };
 
@@ -66,11 +76,16 @@ namespace dxvk {
         : D3D9DeviceLock();
     }
 
+    // Android port: the device mutex if the device is multithreaded, for Present to drop it while it waits.
+    D3D9DeviceMutex* Mutex() {
+      return m_protected ? &m_mutex : nullptr;
+    }
+
   private:
 
     BOOL            m_protected;
 
-    sync::RecursiveSpinlock m_mutex;
+    D3D9DeviceMutex m_mutex;
 
   };
 

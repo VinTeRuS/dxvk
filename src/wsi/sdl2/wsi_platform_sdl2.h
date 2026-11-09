@@ -1,6 +1,9 @@
 #pragma once
 
 #include <SDL.h>
+#ifdef __ANDROID__
+#include <SDL_syswm.h>
+#endif
 
 #include "../wsi_platform.h"
 

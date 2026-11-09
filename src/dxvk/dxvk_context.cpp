@@ -1014,6 +1014,34 @@ namespace dxvk {
   }
 
 
+  // Android port: without VK_EXT_robustness2 null descriptors (Mali), unbound slots get dummy resources.
+  VkImageView DxvkContext::nullImageView(VkImageViewType type) {
+    if (likely(m_device->features().extRobustness2.nullDescriptor))
+      return VK_NULL_HANDLE;
+    return m_common->dummyResources().imageViewHandle(this, type);
+  }
+
+
+  VkImageLayout DxvkContext::nullImageLayout() const {
+    return m_device->features().extRobustness2.nullDescriptor
+      ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL;
+  }
+
+
+  VkBufferView DxvkContext::nullBufferView() {
+    if (likely(m_device->features().extRobustness2.nullDescriptor))
+      return VK_NULL_HANDLE;
+    return m_common->dummyResources().bufferViewHandle();
+  }
+
+
+  VkBuffer DxvkContext::nullBuffer() {
+    if (likely(m_device->features().extRobustness2.nullDescriptor))
+      return VK_NULL_HANDLE;
+    return m_common->dummyResources().bufferHandle();
+  }
+
+
   void DxvkContext::initImage(
     const Rc<DxvkImage>&            image,
     const VkImageSubresourceRange&  subresources,
@@ -5367,8 +5395,8 @@ namespace dxvk {
               m_cmd->track(res.imageView->image(), DxvkAccess::Read);
             } else {
               descriptorInfo.image.sampler = VK_NULL_HANDLE;
-              descriptorInfo.image.imageView = VK_NULL_HANDLE;
-              descriptorInfo.image.imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+              descriptorInfo.image.imageView = nullImageView(binding.viewType);
+              descriptorInfo.image.imageLayout = nullImageLayout();
             }
           } break;
 
@@ -5389,8 +5417,8 @@ namespace dxvk {
                 ? DxvkAccess::Write : DxvkAccess::Read);
             } else {
               descriptorInfo.image.sampler = VK_NULL_HANDLE;
-              descriptorInfo.image.imageView = VK_NULL_HANDLE;
-              descriptorInfo.image.imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+              descriptorInfo.image.imageView = nullImageView(binding.viewType);
+              descriptorInfo.image.imageLayout = nullImageLayout();
             }
           } break;
 
@@ -5411,8 +5439,8 @@ namespace dxvk {
               m_cmd->track(res.imageView->image(), DxvkAccess::Read);
             } else {
               descriptorInfo.image.sampler = m_common->dummyResources().samplerHandle();
-              descriptorInfo.image.imageView = VK_NULL_HANDLE;
-              descriptorInfo.image.imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+              descriptorInfo.image.imageView = nullImageView(binding.viewType);
+              descriptorInfo.image.imageLayout = nullImageLayout();
             }
           } break;
 
@@ -5424,7 +5452,7 @@ namespace dxvk {
 
               m_cmd->track(res.bufferView->buffer(), DxvkAccess::Read);
             } else {
-              descriptorInfo.texelBuffer = VK_NULL_HANDLE;
+              descriptorInfo.texelBuffer = nullBufferView();
             }
           } break;
 
@@ -5437,7 +5465,7 @@ namespace dxvk {
               m_cmd->track(res.bufferView->buffer(), (binding.access & vk::AccessWriteMask)
                 ? DxvkAccess::Write : DxvkAccess::Read);
             } else {
-              descriptorInfo.texelBuffer = VK_NULL_HANDLE;
+              descriptorInfo.texelBuffer = nullBufferView();
             }
           } break;
 
@@ -5449,7 +5477,7 @@ namespace dxvk {
 
               m_cmd->track(res.bufferSlice.buffer(), DxvkAccess::Read);
             } else {
-              descriptorInfo.buffer.buffer = VK_NULL_HANDLE;
+              descriptorInfo.buffer.buffer = nullBuffer();
               descriptorInfo.buffer.offset = 0;
               descriptorInfo.buffer.range = VK_WHOLE_SIZE;
             }
@@ -5464,7 +5492,7 @@ namespace dxvk {
               m_cmd->track(res.bufferSlice.buffer(), (binding.access & vk::AccessWriteMask)
                 ? DxvkAccess::Write : DxvkAccess::Read);
             } else {
-              descriptorInfo.buffer.buffer = VK_NULL_HANDLE;
+              descriptorInfo.buffer.buffer = nullBuffer();
               descriptorInfo.buffer.offset = 0;
               descriptorInfo.buffer.range = VK_WHOLE_SIZE;
             }
@@ -5785,9 +5813,9 @@ namespace dxvk {
 
         m_cmd->track(m_state.vi.vertexBuffers[binding].buffer(), DxvkAccess::Read);
       } else {
-        buffers[i] = VK_NULL_HANDLE;
+        buffers[i] = nullBuffer();
         offsets[i] = 0;
-        lengths[i] = 0;
+        lengths[i] = buffers[i] ? VK_WHOLE_SIZE : 0;
         strides[i] = 0;
       }
     }

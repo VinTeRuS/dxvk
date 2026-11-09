@@ -12,6 +12,8 @@
 
 namespace dxvk {
 
+  extern bool g_dxsoNoClipDistance;  // dxso_compiler.cpp
+
   D3D9FixedFunctionOptions::D3D9FixedFunctionOptions(const D3D9Options* options) {
     invariantPosition = options->invariantPosition;
     forceSampleRateShading = options->forceSampleRateShading;
@@ -1403,7 +1405,7 @@ namespace dxvk {
     uint32_t pointSize = m_module.opFClamp(m_floatType, pointInfo.defaultValue, pointInfo.min, pointInfo.max);
     m_module.opStore(m_vs.out.POINTSIZE, pointSize);
 
-    if (m_vsKey.Data.Contents.VertexClipping)
+    if (m_vsKey.Data.Contents.VertexClipping && !g_dxsoNoClipDistance)
       emitVsClipping(vtx);
   }
 
@@ -1651,7 +1653,8 @@ namespace dxvk {
     m_specUbo = SetupSpecUBO(m_module, m_bindings);
 
     // VS Caps
-    m_module.enableCapability(spv::CapabilityClipDistance);
+    if (!g_dxsoNoClipDistance)
+      m_module.enableCapability(spv::CapabilityClipDistance);
 
     emitLightTypeDecl();
     emitBaseBufferDecl();

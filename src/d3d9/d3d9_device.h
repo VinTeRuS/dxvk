@@ -957,6 +957,10 @@ namespace dxvk {
       return m_multithread.AcquireLock();
     }
 
+    D3D9DeviceMutex* DeviceMutex() {
+      return m_multithread.Mutex();
+    }
+
     const D3D9Options* GetOptions() const {
       return &m_d3d9Options;
     }

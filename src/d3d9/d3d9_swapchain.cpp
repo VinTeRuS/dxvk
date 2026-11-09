@@ -5,6 +5,8 @@
 #include "d3d9_hud.h"
 #include "d3d9_window.h"
 
+#include <chrono>
+
 namespace dxvk {
 
   static uint16_t MapGammaControlPoint(float x) {
@@ -818,7 +820,37 @@ namespace dxvk {
   }
 
 
+#ifdef __ANDROID__
+  // Android port: Present waits for the previous present's submission, a free swap chain image and the frame
+  // latency limit. Holding the device lock meanwhile stalls every other thread's buffer locks behind the GPU (the
+  // engine fills vertex buffers from its worker threads), so these waits run unlocked; Present is the only user of
+  // the swap chain state they touch. Present is entered with the lock taken exactly once (D3D9SwapChainEx::Present).
+  struct D3D9PresentUnlocked {
+    D3D9DeviceMutex* m;
+    explicit D3D9PresentUnlocked(D3D9DeviceEx* device) : m(device->DeviceMutex()) { if (m) m->unlock(); }
+    ~D3D9PresentUnlocked() { if (m) m->lock(); }
+  };
+
+  // DXVK_PRESENT_STATS=1: where Present's time goes, logged every 300 frames.
+  struct D3D9PresentStats {
+    bool on = false;
+    uint64_t frames = 0;
+    double submit = 0, acquire = 0, relock = 0, preAcq = 0, acqOnly = 0, latency = 0, total = 0, wallStart = 0;
+    DxvkStatCounters counters;
+    static double now() {
+      return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+  };
+  static D3D9PresentStats g_presentStats;
+  extern std::atomic<uint64_t> g_acqFenceUs, g_acqCallUs, g_acqSlow, g_preAcqUs, g_preFenceUs;  // dxvk_presenter.cpp
+#endif
+
   void D3D9SwapChainEx::PresentImage(UINT SyncInterval) {
+#ifdef __ANDROID__
+    static const bool statsOn = env::getEnvVar("DXVK_PRESENT_STATS") == "1";  // read after the host set it
+    g_presentStats.on = statsOn;
+    const double tStart = g_presentStats.on ? D3D9PresentStats::now() : 0;
+#endif
     m_parent->EndFrame();
     m_parent->Flush();
 
@@ -827,7 +859,24 @@ namespace dxvk {
     Rc<DxvkImageView> swapImageView = m_backBuffers[0]->GetImageView(false);
 
     for (uint32_t i = 0; i < SyncInterval || i < 1; i++) {
+#ifdef __ANDROID__
+      VkResult submitStatus;
+      double t0 = g_presentStats.on ? D3D9PresentStats::now() : 0;
+      {
+        D3D9PresentUnlocked unlocked(m_parent);
+        submitStatus = m_device->waitForSubmission(&m_presentStatus);
+      }
+      double t1 = g_presentStats.on ? D3D9PresentStats::now() : 0;
+      // VK_SUBOPTIMAL_KHR: Android reports it every frame while the display is rotated against the swap chain's
+      // transform (landscape); the compositor rotates, so present as is instead of recreating the swap chain -
+      // with a GPU idle wait - every frame. Unless the window itself changed size (it starts out portrait for a
+      // moment, or the device was rotated): then the swap chain is recreated, or the picture stays wrong.
+      if ((submitStatus != VK_SUCCESS && submitStatus != VK_SUBOPTIMAL_KHR)
+       || (submitStatus == VK_SUBOPTIMAL_KHR && AndroidWindowResized()))
+        RecreateSwapChain();
+#else
       SynchronizePresent();
+#endif
 
       // Presentation semaphores and WSI swap chain image
       PresenterInfo info = m_wctx->presenter->info();
@@ -835,9 +884,35 @@ namespace dxvk {
 
       uint32_t imageIndex = 0;
 
+#ifdef __ANDROID__
+      VkResult status;
+      double t2;
+      double tu, ta;
+      {
+        D3D9PresentUnlocked unlocked(m_parent);
+        tu = g_presentStats.on ? D3D9PresentStats::now() : 0;
+        status = m_wctx->presenter->acquireNextImage(sync, imageIndex);
+        t2 = g_presentStats.on ? D3D9PresentStats::now() : 0;
+      }
+      ta = tu;
+      if (g_presentStats.on) {
+        g_presentStats.preAcq += tu - t1;
+        g_presentStats.acqOnly += t2 - ta;
+      }
+      if (g_presentStats.on) {
+        g_presentStats.submit += t1 - t0;
+        g_presentStats.acquire += t2 - t1;
+        g_presentStats.relock += D3D9PresentStats::now() - t2;
+      }
+#else
       VkResult status = m_wctx->presenter->acquireNextImage(sync, imageIndex);
+#endif
 
+#ifdef __ANDROID__
+      while (status != VK_SUCCESS && (status != VK_SUBOPTIMAL_KHR || AndroidWindowResized())) {  // see above
+#else
       while (status != VK_SUCCESS) {
+#endif
         RecreateSwapChain();
         
         info = m_wctx->presenter->info();
@@ -913,7 +988,42 @@ namespace dxvk {
       m_parent->FlushCsChunk();
     }
 
+#ifdef __ANDROID__
+    {
+      double t0 = g_presentStats.on ? D3D9PresentStats::now() : 0;
+      {
+        D3D9PresentUnlocked unlocked(m_parent);
+        SyncFrameLatency();
+      }
+      if (g_presentStats.on) {
+        double t1 = D3D9PresentStats::now();
+        g_presentStats.latency += t1 - t0;
+        g_presentStats.total += t1 - tStart;
+        if (g_presentStats.frames == 0) {
+          g_presentStats.wallStart = t1;
+          g_presentStats.counters = m_device->getStatCounters();
+        }
+        if (++g_presentStats.frames == 301) {
+          const double n = 300;
+          DxvkStatCounters now = m_device->getStatCounters();
+          DxvkStatCounters d = now.diff(g_presentStats.counters);
+          double wall = t1 - g_presentStats.wallStart;
+          Logger::info(str::format("present: ", n * 1000.0 / wall, " fps, per frame ", g_presentStats.total / n,
+            " ms: submit wait ", g_presentStats.submit / n, " acquire ", g_presentStats.acquire / n, " relock ", g_presentStats.relock / n, " (before acquire ", g_presentStats.preAcq / n, " acquire call ", g_presentStats.acqOnly / n, ")",
+            " latency wait ", g_presentStats.latency / n, " | gpu idle ", d.getCtr(DxvkStatCounter::GpuIdleTicks) / 1000.0 / n,
+            " ms, gpu syncs ", d.getCtr(DxvkStatCounter::GpuSyncCount) / n, " (", d.getCtr(DxvkStatCounter::GpuSyncTicks) / 1000.0 / n,
+            " ms), cs syncs ", d.getCtr(DxvkStatCounter::CsSyncCount) / n, " (", d.getCtr(DxvkStatCounter::CsSyncTicks) / 1000.0 / n,
+            " ms), draws ", d.getCtr(DxvkStatCounter::CmdDrawCalls) / n, ", passes ", d.getCtr(DxvkStatCounter::CmdRenderPassCount) / n,
+            ", barriers ", d.getCtr(DxvkStatCounter::CmdBarrierCount) / n, ", submits ", d.getCtr(DxvkStatCounter::QueueSubmitCount) / n,
+            " | app acquires ", g_acqSlow.exchange(0), " fence ", g_acqFenceUs.exchange(0) / 1000.0 / n, " call ", g_acqCallUs.exchange(0) / 1000.0 / n,
+            " ms; queue pre-acquire fence ", g_preFenceUs.exchange(0) / 1000.0 / n, " call ", g_preAcqUs.exchange(0) / 1000.0 / n, " ms"));
+          g_presentStats = D3D9PresentStats();
+        }
+      }
+    }
+#else
     SyncFrameLatency();
+#endif
 
     // Rotate swap chain buffers so that the back
     // buffer at index 0 becomes the front buffer.
@@ -931,6 +1041,16 @@ namespace dxvk {
     if (status != VK_SUCCESS)
       RecreateSwapChain();
   }
+
+#ifdef __ANDROID__
+  bool D3D9SwapChainEx::AndroidWindowResized() {
+    uint32_t width = 0, height = 0;
+    wsi::getWindowSize(m_window, &width, &height);
+    VkExtent2D extent = m_wctx->presenter->info().imageExtent;
+    return width && height && (width != extent.width || height != extent.height);
+  }
+#endif
+
 
   void D3D9SwapChainEx::RecreateSwapChain() {
     // Ensure that we can safely destroy the swap chain
