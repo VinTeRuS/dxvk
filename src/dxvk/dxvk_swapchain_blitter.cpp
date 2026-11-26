@@ -168,6 +168,7 @@ namespace dxvk {
       m_gammaBuffer = m_device->createBuffer(bufferInfo,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
       m_gammaCpCount = cpCount;
+      m_gammaPlaceholder = false;
 
       std::memcpy(m_gammaBuffer->mapPtr(0), cpData, cpCount * sizeof(*cpData));
     } else if (!m_device->features().extRobustness2.nullDescriptor) {
@@ -183,6 +184,9 @@ namespace dxvk {
       m_gammaBuffer = m_device->createBuffer(bufferInfo,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
       m_gammaCpCount = 2u;
+      // Only there so the descriptor is valid: a 2-texel curve sampled without a half-texel offset maps x to
+      // (x - 0.25) * 2 (crushed blacks, blown highlights on Mali GPUs without null descriptors), so it is not applied.
+      m_gammaPlaceholder = true;
 
       std::memcpy(m_gammaBuffer->mapPtr(0), identity, sizeof(identity));
     } else {
@@ -191,6 +195,7 @@ namespace dxvk {
       m_gammaImage = nullptr;
       m_gammaView = nullptr;
       m_gammaCpCount = 0;
+      m_gammaPlaceholder = false;
     }
   }
 
@@ -316,7 +321,7 @@ namespace dxvk {
     key.srcIsSrgb = srcView->formatInfo()->flags.test(DxvkFormatFlag::ColorSpaceSrgb);
     key.dstSpace = dstColorSpace;
     key.dstFormat = dstView->info().format;
-    key.needsGamma = m_gammaView != nullptr;
+    key.needsGamma = m_gammaView != nullptr && !m_gammaPlaceholder;
     key.needsBlit = dstRect.extent != srcRect.extent;
     key.needsBlending = enableBlending;
 

@@ -193,6 +193,7 @@ namespace dxvk {
     Rc<DxvkImage>       m_gammaImage;
     Rc<DxvkImageView>   m_gammaView;
     uint32_t            m_gammaCpCount = 0;
+    bool                m_gammaPlaceholder = false;  // Android port: identity image only bound, never applied
 
     Rc<DxvkBuffer>      m_cursorBuffer;
     Rc<DxvkImage>       m_cursorImage;
