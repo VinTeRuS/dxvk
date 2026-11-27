@@ -1,3 +1,35 @@
+# DXVK for Android ports (fork)
+
+This is a fork of [DXVK](https://github.com/doitsujin/dxvk) 2.5.3 made **for native Android ports of Windows games**
+that run their own D3D9 code on top of DXVK on phones (Mali, Adreno via Turnip, and others). It is used by:
+
+- **Mafia II Android port**: https://github.com/VinTeRuS/mafia2-re
+- the Prototype Android port
+
+The branch with the changes is **`mafia2-android`** (based on the DXVK 2.5.3 release).
+
+## What is changed
+
+- **Android build:** the d3d9 front-end built as a shared library for arm64 Android (with the port's own window and
+  loader layer; no Wine).
+- **Mali, no null descriptors** (e.g. Mali-G615): the identity gamma image bound for the swapchain blit is no longer
+  applied, which made the picture oversaturated and too contrasty.
+- **Mali, old drivers** (driver version below 0x0b000000, e.g. Mali-G57 / Immortalis-G715 on 0x09801000): AFBC image
+  compression is turned off (`dxvk.disableAfbc`, auto / True / False), for broken textures and black 3D.
+- **Present upscale:** the ports render below the screen resolution, so the final blit uses a Catmull-Rom filter with
+  light, contrast-limited sharpening instead of bilinear.
+- Changes for the Prototype port (see the first commit on the branch).
+
+Bug reports about these changes belong to the port that uses them (for Mafia II:
+https://github.com/VinTeRuS/mafia2-re/issues), not to upstream DXVK.
+
+## License and credits
+
+DXVK is made by Philip Rebohle (doitsujin) and contributors and released under the zlib/libpng license (see
+`LICENSE`); this fork keeps that license. The original DXVK README follows.
+
+---
+
 # DXVK
 
 A Vulkan-based translation layer for Direct3D 8/9/10/11 which allows running 3D applications on Linux using Wine.
