@@ -4,6 +4,21 @@
 
 namespace dxvk {
   
+  // Android port: see DxvkOptions::disableAfbc. Decided once per process.
+  static bool disableAfbc(DxvkDevice* device) {
+    static int decided = -1;
+    if (decided < 0) {
+      const auto& p = device->properties().core.properties;
+      bool oldMali = p.vendorID == 0x13b5 && p.driverVersion < 0x0b000000u;
+      Tristate t = device->config().disableAfbc;
+      decided = t == Tristate::True || (t == Tristate::Auto && oldMali);
+      Logger::info(str::format("DxvkImage: AFBC ", decided ? "disabled (MUTABLE_FORMAT images)" : "left to the driver",
+        ", vendor ", p.vendorID, " driver ", p.driverVersion));
+    }
+    return decided != 0;
+  }
+
+
   DxvkImage::DxvkImage(
           DxvkDevice*           device,
     const DxvkImageCreateInfo&  createInfo,
@@ -31,6 +46,10 @@ namespace dxvk {
     // versions of these make little sense to begin with.
     if (lookupFormatInfo(createInfo.format)->aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
       m_info.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+
+    // Mali drivers don't compress MUTABLE_FORMAT images with AFBC (no format list is needed for same-format views).
+    if ((lookupFormatInfo(createInfo.format)->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) && disableAfbc(device))
+      m_info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
 
     // Determine whether the image is shareable before creating the resource
     VkImageCreateInfo imageInfo = getImageCreateInfo(DxvkImageUsageInfo());

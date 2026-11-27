@@ -17,6 +17,10 @@ namespace dxvk {
     /// Enable memory defragmentation
     Tristate enableMemoryDefrag = Tristate::Auto;
 
+    /// Android port: turn Mali's AFBC image compression off (MUTABLE_FORMAT images). Auto: Mali drivers older than
+    /// 0x0b000000, whose AFBC images came out as noise (Mali-G57 / Immortalis-G715 on driver 0x09801000).
+    Tristate disableAfbc = Tristate::Auto;
+
     /// Number of compiler threads
     /// when using the state cache
     int32_t numCompilerThreads = 0;
