@@ -1,12 +1,16 @@
 # DXVK for Android ports (fork)
 
-This is a fork of [DXVK](https://github.com/doitsujin/dxvk) 2.5.3 made **for native Android ports of Windows games**
-that run their own D3D9 code on top of DXVK on phones (Mali, Adreno via Turnip, and others). It is used by:
+A fork of [DXVK](https://github.com/doitsujin/dxvk) 2.5.3 maintained as the **shared D3D9-on-Vulkan layer of native
+Android ports of Windows games**: the games' own (recompiled) D3D9 code runs on top of it on phones (Mali, Adreno via
+Turnip, and others). Ports built on it:
 
-- **Mafia II Android port**: https://github.com/VinTeRuS/mafia2-re
-- the Prototype Android port
+- **Mafia II**: https://github.com/VinTeRuS/mafia2-re
+- **Spore**: https://github.com/VinTeRuS/spore-re
+- **Prototype**
+- and future ports from the same pipeline
 
-The branch with the changes is **`mafia2-android`** (based on the DXVK 2.5.3 release).
+The branch is **`android`** (on top of the DXVK 2.5.3 release). Fixes found in any port land here, so every port gets
+them.
 
 ## What is changed
 
@@ -18,10 +22,10 @@ The branch with the changes is **`mafia2-android`** (based on the DXVK 2.5.3 rel
   compression is turned off (`dxvk.disableAfbc`, auto / True / False), for broken textures and black 3D.
 - **Present upscale:** the ports render below the screen resolution, so the final blit uses a Catmull-Rom filter with
   light, contrast-limited sharpening instead of bilinear.
-- Changes for the Prototype port (see the first commit on the branch).
+- The common Android port patches (first commit on the branch): window/loader integration, threading and other
+  changes shared by all ports.
 
-Bug reports about these changes belong to the port that uses them (for Mafia II:
-https://github.com/VinTeRuS/mafia2-re/issues), not to upstream DXVK.
+Bug reports about these changes belong to the port where you saw the problem, not to upstream DXVK.
 
 ## License and credits
 
