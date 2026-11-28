@@ -470,6 +470,7 @@ namespace dxvk {
     // NVIDIA does not natively support any DF formats
     m_dfSupport = vendorId == uint32_t(DxvkGpuVendor::Nvidia) ? false : options.supportDFFormats;
     m_x4r4g4b4Support = options.supportX4R4G4B4;
+    m_noSwizzle = options.noSwizzleFormats;
     // Only AMD supports D16_LOCKABLE natively
     m_d16lockableSupport = vendorId == uint32_t(DxvkGpuVendor::Amd) ? true : options.supportD16Lockable;
 
@@ -500,6 +501,15 @@ namespace dxvk {
   D3D9_VK_FORMAT_MAPPING D3D9VkFormatTable::GetFormatMapping(
           D3D9Format          Format) const {
     D3D9_VK_FORMAT_MAPPING mapping = ConvertFormatUnfixed(Format);
+
+    // Old Mali: replace view swizzles by an identity RGBA8 image filled on the CPU at upload.
+    // FormatColor stays the 1/2-byte format so lock pitches are unchanged.
+    if (m_noSwizzle && (Format == D3D9Format::L8 || Format == D3D9Format::A8
+     || Format == D3D9Format::A8L8 || Format == D3D9Format::A4L4)) {
+      mapping.Swizzle = { VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+                          VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY };
+      mapping.ConversionFormatInfo = { D3D9ConversionFormat_RGBA8, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_UNDEFINED };
+    }
 
     if (Format == D3D9Format::X4R4G4B4 && !m_x4r4g4b4Support)
       return D3D9_VK_FORMAT_MAPPING();

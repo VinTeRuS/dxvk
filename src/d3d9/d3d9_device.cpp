@@ -5183,6 +5183,51 @@ namespace dxvk {
 
       TrackTextureMappingBufferSequenceNumber(pSrcTexture, SrcSubresource);
     }
+    else if (convertFormat.FormatType == D3D9ConversionFormat_RGBA8) {
+      // Expand L8/A8/A8L8/A4L4 to RGBA8 on the CPU (see D3D9VkFormatTable::m_noSwizzle).
+      const D3D9Format srcFmt = pDestTexture->Desc()->Format;
+      const uint8_t* src = static_cast<const uint8_t*>(MapTexture(pSrcTexture, SrcSubresource));
+      const uint32_t bpp = formatInfo->elementSize;
+      const VkExtent3D ext = srcTexLevelExtent;
+      const VkDeviceSize pitch = align(ext.width * bpp, 4);
+
+      if (unlikely(srcTexLevelExtent != dstTexLevelExtent)) {
+        Logger::err("Different extents are not supported with the texture converter.");
+        return;
+      }
+
+      D3D9BufferSlice slice = AllocStagingBuffer(VkDeviceSize(ext.width) * ext.height * ext.depth * 4);
+      uint8_t* dst = static_cast<uint8_t*>(slice.mapPtr);
+      for (uint32_t z = 0; z < ext.depth; z++) {
+        for (uint32_t y = 0; y < ext.height; y++) {
+          const uint8_t* row = src + (z * ext.height + y) * pitch;
+          for (uint32_t x = 0; x < ext.width; x++, dst += 4) {
+            uint8_t l = 0, a = 255;
+            switch (srcFmt) {
+              case D3D9Format::A8:   l = 0;                      a = row[x];                   break;
+              case D3D9Format::A8L8: l = row[x * 2];             a = row[x * 2 + 1];           break;
+              case D3D9Format::A4L4: l = (row[x] & 0xf) * 17;    a = (row[x] >> 4) * 17;       break;
+              default:               l = row[x];                                                 break;
+            }
+            dst[0] = dst[1] = dst[2] = l;
+            dst[3] = a;
+          }
+        }
+      }
+
+      VkImageSubresourceLayers colorLayers = { VK_IMAGE_ASPECT_COLOR_BIT, dstSubresource.mipLevel, dstSubresource.arrayLayer, 1 };
+      EmitCs([
+        cSrcSlice  = slice.slice,
+        cDstImage  = image,
+        cDstLayers = colorLayers,
+        cExtent    = dstTexLevelExtent
+      ] (DxvkContext* ctx) {
+        ctx->copyBufferToImage(cDstImage, cDstLayers, VkOffset3D{ 0, 0, 0 }, cExtent,
+          cSrcSlice.buffer(), cSrcSlice.offset(), 0, 0, VK_FORMAT_UNDEFINED);
+      });
+
+      TrackTextureMappingBufferSequenceNumber(pSrcTexture, SrcSubresource);
+    }
     else {
       // The texture uses a format which gets converted by a compute shader.
       const void* mapPtr = MapTexture(pSrcTexture, SrcSubresource);

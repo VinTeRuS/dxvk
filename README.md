@@ -20,6 +20,8 @@ them.
   applied, which made the picture oversaturated and too contrasty.
 - **Mali, old drivers** (driver version below 0x0b000000, e.g. Mali-G57 / Immortalis-G715 on 0x09801000): AFBC image
   compression is turned off (`dxvk.disableAfbc`, auto / True / False), for broken textures and black 3D.
+- **Mali, old drivers:** L8/A8/A8L8/A4L4 textures are uploaded as swizzle-free RGBA8 (CPU expansion) instead of using
+  image view swizzles (`d3d9.noSwizzleFormats`, auto / True / False).
 - **Present upscale:** the ports render below the screen resolution, so the final blit uses a Catmull-Rom filter with
   light, contrast-limited sharpening instead of bilinear.
 - The common Android port patches (first commit on the branch): window/loader integration, threading and other

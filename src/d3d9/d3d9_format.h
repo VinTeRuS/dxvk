@@ -138,6 +138,7 @@ namespace dxvk {
     D3D9ConversionFormat_W11V11U10,
     D3D9ConversionFormat_NV12,
     D3D9ConversionFormat_YV12,
+    D3D9ConversionFormat_RGBA8, // CPU expansion to R8G8B8A8 on upload, no shader
     D3D9ConversionFormat_Count
   };
 
@@ -225,6 +226,7 @@ namespace dxvk {
 
     bool m_dfSupport;
     bool m_x4r4g4b4Support;
+    bool m_noSwizzle;
     bool m_d16lockableSupport;
   };
 

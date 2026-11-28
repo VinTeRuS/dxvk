@@ -54,6 +54,12 @@ namespace dxvk {
     this->samplerAnisotropy             = config.getOption<int32_t>     ("d3d9.samplerAnisotropy",             -1);
     this->maxAvailableMemory            = config.getOption<int32_t>     ("d3d9.maxAvailableMemory",            4096);
     this->supportDFFormats              = config.getOption<bool>        ("d3d9.supportDFFormats",              true);
+    {
+      Tristate t = config.getOption<Tristate>("d3d9.noSwizzleFormats", Tristate::Auto);
+      this->noSwizzleFormats = t == Tristate::True || (t == Tristate::Auto && adapter != nullptr
+        && adapter->deviceProperties().vendorID == 0x13b5 && adapter->deviceProperties().driverVersion < 0x0b000000u);
+      Logger::info(str::format("D3D9: swizzle-free L8/A8/A8L8/A4L4 ", this->noSwizzleFormats ? "on" : "off"));
+    }
     this->supportX4R4G4B4               = config.getOption<bool>        ("d3d9.supportX4R4G4B4",               true);
     this->supportD16Lockable            = config.getOption<bool>        ("d3d9.supportD16Lockable",            false);
     this->useD32forD24                  = config.getOption<bool>        ("d3d9.useD32forD24",                  false);

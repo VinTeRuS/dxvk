@@ -363,7 +363,8 @@ namespace dxvk {
       // TODO: validate metadata?
     }
 
-    if (m_mapping.ConversionFormatInfo.FormatType != D3D9ConversionFormat_None) {
+    if (m_mapping.ConversionFormatInfo.FormatType != D3D9ConversionFormat_None
+     && m_mapping.ConversionFormatInfo.FormatType != D3D9ConversionFormat_RGBA8) {
       imageInfo.usage  |= VK_IMAGE_USAGE_STORAGE_BIT;
       imageInfo.stages |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
       imageInfo.shared = true;
