@@ -76,7 +76,7 @@ namespace dxvk {
     bool supportDFFormats;
 
     /// Android: no view swizzles for L8/A8/A8L8/A4L4 (broken on old Mali)
-    bool noSwizzleFormats;
+    Tristate noSwizzleFormats;  // Auto: decided per adapter in D3D9VkFormatTable (old Mali drivers)
 
     /// Support X4R4G4B4
     bool supportX4R4G4B4;

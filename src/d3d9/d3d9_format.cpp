@@ -470,7 +470,10 @@ namespace dxvk {
     // NVIDIA does not natively support any DF formats
     m_dfSupport = vendorId == uint32_t(DxvkGpuVendor::Nvidia) ? false : options.supportDFFormats;
     m_x4r4g4b4Support = options.supportX4R4G4B4;
-    m_noSwizzle = options.noSwizzleFormats;
+    // Here, not in D3D9Options: the interface's options (which this table gets) are built without an adapter.
+    m_noSwizzle = options.noSwizzleFormats == Tristate::True || (options.noSwizzleFormats == Tristate::Auto
+      && props.vendorID == 0x13b5 && props.driverVersion < 0x0b000000u);
+    Logger::info(str::format("D3D9: swizzle-free L8/A8/A8L8/A4L4 ", m_noSwizzle ? "on" : "off"));
     // Only AMD supports D16_LOCKABLE natively
     m_d16lockableSupport = vendorId == uint32_t(DxvkGpuVendor::Amd) ? true : options.supportD16Lockable;
 
