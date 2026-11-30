@@ -9,7 +9,8 @@ namespace dxvk {
     static int decided = -1;
     if (decided < 0) {
       const auto& p = device->properties().core.properties;
-      bool oldMali = p.vendorID == 0x13b5 && p.driverVersion < 0x0b000000u;
+      bool oldMali = device->properties().vk12.driverID == VK_DRIVER_ID_ARM_PROPRIETARY  // not PanVK
+        && p.driverVersion < 0x0b000000u;
       Tristate t = device->config().disableAfbc;
       decided = t == Tristate::True || (t == Tristate::Auto && oldMali);
       Logger::info(str::format("DxvkImage: AFBC ", decided ? "disabled (MUTABLE_FORMAT images)" : "left to the driver",

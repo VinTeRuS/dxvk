@@ -266,6 +266,17 @@ namespace dxvk {
     m_enable = useStateCache != "0" && useStateCache != "disable" &&
       device->config().enableStateCache;
 
+#ifdef __ANDROID__
+    // With graphics pipeline libraries the cache's start-up rebuild (thousands of pipelines on most compiler threads)
+    // only competes with the shaders the game needs now: Mali's driver compiles in one thread of its own, and frames
+    // waited 0.2-1 s in Present for the first minutes. Fast-linked pipelines cover what the cache would provide.
+    // DXVK_STATE_CACHE=1 keeps it.
+    if (m_enable && useStateCache != "1" && device->canUseGraphicsPipelineLibrary()) {
+      Logger::info("DXVK: state cache off (graphics pipeline libraries in use)");
+      m_enable = false;
+    }
+#endif
+
     if (!m_enable)
       return;
 
