@@ -4912,6 +4912,20 @@ namespace dxvk {
       depthInfo.loadOp = ops.depthOps.loadOpD;
       depthInfo.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 
+      // Tiler opt-in (DXVK_TILER=1): skip the depth/stencil write-back for private depth buffers that no pass
+      // has ever loaded. Learns per image; the first LOAD seen turns storing back on for good.
+      static const bool tiler = !env::getEnvVar("DXVK_TILER").empty() && env::getEnvVar("DXVK_TILER") != "0";
+      if (tiler && !(depthTarget.view->image()->info().usage
+          & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_STORAGE_BIT))) {
+        auto& e = m_tilerDepth[depthTarget.view->image()];
+        if (ops.depthOps.loadOpD == VK_ATTACHMENT_LOAD_OP_LOAD || ops.depthOps.loadOpS == VK_ATTACHMENT_LOAD_OP_LOAD)
+          e.second = true;
+        if (!e.second && e.first >= 600u)
+          depthInfo.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        else
+          e.first++;
+      }
+
       if (ops.depthOps.loadOpD == VK_ATTACHMENT_LOAD_OP_CLEAR)
         depthInfo.clearValue.depthStencil.depth = ops.depthOps.clearValue.depth;
     }
@@ -4920,7 +4934,7 @@ namespace dxvk {
 
     if (framebufferInfo.getDepthTarget().view != nullptr) {
       stencilInfo.loadOp = ops.depthOps.loadOpS;
-      stencilInfo.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+      stencilInfo.storeOp = depthInfo.storeOp;
 
       if (ops.depthOps.loadOpS == VK_ATTACHMENT_LOAD_OP_CLEAR)
         stencilInfo.clearValue.depthStencil.stencil = ops.depthOps.clearValue.stencil;

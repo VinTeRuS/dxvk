@@ -1414,6 +1414,7 @@ namespace dxvk {
     DxvkRenderTargetLayouts m_rtLayouts = { };
 
     std::vector<DxvkDeferredClear> m_deferredClears;
+    std::unordered_map<const DxvkImage*, std::pair<uint32_t, bool>> m_tilerDepth;
 
     std::vector<VkWriteDescriptorSet> m_descriptorWrites;
     std::vector<DxvkDescriptorInfo>   m_descriptors;
