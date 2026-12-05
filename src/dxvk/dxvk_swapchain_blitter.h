@@ -167,6 +167,7 @@ namespace dxvk {
       VkBool32 srcIsSrgb;
       VkColorSpaceKHR dstSpace;
       VkBool32 dstIsSrgb;
+      VkBool32 bilinear;  // Android ports: DXVK_PRESENT_BILINEAR=1 skips the Catmull-Rom upscale (one tap a pixel)
     };
 
     struct PushConstants {

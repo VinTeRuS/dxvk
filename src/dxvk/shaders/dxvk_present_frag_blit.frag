@@ -4,6 +4,8 @@
 
 #include "dxvk_present_common.glsl"
 
+layout(constant_id = 6) const bool c_bilinear = false;  // one bilinear tap: the Catmull-Rom costs a weak GPU ms
+
 layout(location = 0) in  vec2 i_coord;
 layout(location = 0) out vec4 o_color;
 
@@ -45,6 +47,10 @@ void main() {
   vec2 lo = vec2(src_offset) + 0.5f;
   vec2 hi = vec2(src_offset + src_extent) - 0.5f;
   vec2 coord = vec2(src_offset) + vec2(src_extent) * i_coord;
+  if (c_bilinear) {
+    o_color = sc_rgb_to_output(input_to_sc_rgb(tap(clamp(coord, lo, hi))));
+    return;
+  }
   vec2 nearest = clamp(floor(coord) + 0.5f, lo, hi);
 
   vec4 color = catmull_rom(clamp(coord, lo, hi));
