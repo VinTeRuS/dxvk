@@ -225,6 +225,9 @@ namespace dxvk {
      */
     void setHdrMetadata(const VkHdrMetadataEXT& hdrMetadata);
 
+    /** Poisons the presenter: the next presentImage returns \c result without presenting (until recreated). */
+    void markFailed(VkResult result) { m_acquireStatus = result; }
+
   private:
 
     Rc<DxvkDevice>    m_device;

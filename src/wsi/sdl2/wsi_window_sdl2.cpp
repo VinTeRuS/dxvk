@@ -10,6 +10,10 @@
 
 #include <windows.h>
 #include <SDL_vulkan.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <utility>
 #ifdef __ANDROID__
 #include <android/native_window.h>
 #include <vulkan/vulkan_android.h>
@@ -25,6 +29,20 @@ namespace dxvk::wsi {
 
     int32_t w, h;
     SDL_GetWindowSize(window, &w, &h);
+#ifdef __ANDROID__
+    // DXVK_WINDOW_SIZE=WxH: the host gave the window smaller buffers than the screen (the display scales them): the
+    // swap chain, present region and resize checks must all see that size, or the swap chain is recreated every frame.
+    static const std::pair<int32_t, int32_t> buffers = [] {
+      int bw = 0, bh = 0;
+      const char* v = getenv("DXVK_WINDOW_SIZE");
+      if (!v || sscanf(v, "%dx%d", &bw, &bh) != 2) bw = bh = 0;
+      return std::pair<int32_t, int32_t>(bw, bh);
+    }();
+    if (buffers.first > 0 && buffers.second > 0) {
+      w = buffers.first;
+      h = buffers.second;
+    }
+#endif
 
     if (pWidth)
       *pWidth = uint32_t(w);

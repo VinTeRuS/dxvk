@@ -80,7 +80,7 @@ namespace dxvk {
     ResetWindowProc(m_window);
     RestoreDisplayMode(m_monitor);
 
-    m_device->waitForSubmission(&m_presentStatus);
+    DrainPresents();
     m_device->waitForIdle();
 
     m_parent->DecrementLosableCounter();
@@ -114,13 +114,23 @@ namespace dxvk {
   }
 
 
+#ifdef __ANDROID__
+  static double g_presentEntry = 0, g_presentLocked = 0;
+#endif
   HRESULT STDMETHODCALLTYPE D3D9SwapChainEx::Present(
     const RECT*    pSourceRect,
     const RECT*    pDestRect,
           HWND     hDestWindowOverride,
     const RGNDATA* pDirtyRegion,
           DWORD    dwFlags) {
+#ifdef __ANDROID__
+    const double tEntry = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
     D3D9DeviceLock lock = m_parent->LockDevice();
+#ifdef __ANDROID__
+    g_presentEntry = tEntry;
+    g_presentLocked = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
 
     m_parent->SetMostRecentlyUsedSwapchain(this);
 
@@ -740,7 +750,7 @@ namespace dxvk {
         m_wctx = nullptr;
       m_presenters.erase(hWindow);
 
-      m_device->waitForSubmission(&m_presentStatus);
+      DrainPresents();
       m_device->waitForIdle();
     }
   }
@@ -835,7 +845,7 @@ namespace dxvk {
   struct D3D9PresentStats {
     bool on = false;
     uint64_t frames = 0;
-    double submit = 0, acquire = 0, relock = 0, preAcq = 0, acqOnly = 0, latency = 0, total = 0, wallStart = 0;
+    double lockWait = 0, preStart = 0, submit = 0, acquire = 0, relock = 0, preAcq = 0, acqOnly = 0, latency = 0, total = 0, wallStart = 0;
     DxvkStatCounters counters;
     static double now() {
       return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -845,11 +855,140 @@ namespace dxvk {
   extern std::atomic<uint64_t> g_acqFenceUs, g_acqCallUs, g_acqSlow, g_preAcqUs, g_preFenceUs;  // dxvk_presenter.cpp
 #endif
 
+  static uint32_t presentDepth() {  // read lazily: the host sets the env after loading the library
+    static const uint32_t depth = env::getEnvVar("DXVK_PRESENT_DEPTH") == "2" ? 2 : 1;
+    return depth;
+  }
+
+  // Depth 2: the render thread runs one frame further ahead. It only waits for present N-2 (ring of 3 statuses, so
+  // the one the CS-thread lambda of frame N reads - present N-1 - is never re-armed before that lambda has run);
+  // image acquisition happens in the CS-thread lambda, after present N-1 has been submitted (the submit thread
+  // owns the presenter between present and its pre-acquire), so the render thread never touches presenter state.
+  // A failed present/acquire is handled by poisoning the presenter: the lambda skips the blit, the present entry
+  // returns the error, and the render thread recreates the swap chain (draining all presents) when it sees it.
+  void D3D9SwapChainEx::PresentImageDeep(UINT SyncInterval) {
+    m_parent->EndFrame();
+    m_parent->Flush();
+
+    Rc<DxvkImageView> swapImageView = m_backBuffers[0]->GetImageView(false);
+
+    for (uint32_t i = 0; i < SyncInterval || i < 1; i++) {
+      const uint64_t seq = m_presentSeq++;
+      DxvkSubmitStatus* cur  = &m_presentRing[seq % 3];
+      DxvkSubmitStatus* prev = &m_presentRing[(seq + 2) % 3];
+
+      DxvkSubmitStatus* old = &m_presentRing[(seq + 1) % 3];  // present N-2
+      VkResult status;
+      {
+#ifdef __ANDROID__
+        D3D9PresentUnlocked unlocked(m_parent);
+#endif
+        status = m_device->waitForSubmission(old);
+      }
+      if ((status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR)
+#ifdef __ANDROID__
+       || (status == VK_SUBOPTIMAL_KHR && AndroidWindowResized())
+#endif
+      )
+        RecreateSwapChain();
+
+      if (m_hdrMetadata && m_dirtyHdrMetadata) {
+        DrainPresents();
+        m_wctx->presenter->setHdrMetadata(*m_hdrMetadata);
+        m_dirtyHdrMetadata = false;
+      }
+
+      VkRect2D srcRect = {
+        {  int32_t(m_srcRect.left),                    int32_t(m_srcRect.top)                    },
+        { uint32_t(m_srcRect.right - m_srcRect.left), uint32_t(m_srcRect.bottom - m_srcRect.top) } };
+
+      VkRect2D dstRect = {
+        {  int32_t(m_dstRect.left),                    int32_t(m_dstRect.top)                    },
+        { uint32_t(m_dstRect.right - m_dstRect.left), uint32_t(m_dstRect.bottom - m_dstRect.top) } };
+
+      if (!i)
+        m_wctx->frameId += 1;
+
+      cur->result = VK_NOT_READY;
+
+      m_parent->EmitCs([
+        cPresentStatus  = cur,
+        cPrevStatus     = prev,
+        cDevice         = m_device,
+        cPresenter      = m_wctx->presenter,
+        cWctx           = m_wctx,
+        cBlitter        = m_blitter,
+        cColorSpace     = m_colorspace,
+        cSrcView        = swapImageView,
+        cSrcRect        = srcRect,
+        cDstRect        = dstRect,
+        cRepeat         = i,
+        cMode           = m_wctx->presenter->info().presentMode,
+        cHud            = m_hud,
+        cFrameId        = m_wctx->frameId
+      ] (DxvkContext* ctx) {
+        VkResult prevRes = cDevice->waitForSubmission(cPrevStatus);
+        PresenterSync sync = { };
+        uint32_t imageIndex = 0;
+        VkResult acq = VK_ERROR_OUT_OF_DATE_KHR;
+        bool prevOk = prevRes == VK_SUCCESS || prevRes == VK_SUBOPTIMAL_KHR;
+
+        if (prevOk)
+          acq = cPresenter->acquireNextImage(sync, imageIndex);
+
+        if (prevOk && (acq == VK_SUCCESS || acq == VK_SUBOPTIMAL_KHR)) {
+          Rc<DxvkImageView> dstView = cWctx->imageViews.at(imageIndex);
+          auto contextObjects = ctx->beginExternalRendering();
+
+          cBlitter->beginPresent(contextObjects,
+            dstView, cColorSpace, cDstRect,
+            cSrcView, cColorSpace, cSrcRect);
+
+          if (cHud) {
+            if (!cRepeat)
+              cHud->update();
+
+            cHud->render(contextObjects, dstView, cColorSpace);
+          }
+
+          cBlitter->endPresent(contextObjects, dstView, cColorSpace);
+          ctx->synchronizeWsi(sync);
+        } else {
+          cPresenter->markFailed(prevOk ? acq : prevRes);
+        }
+
+        ctx->flushCommandList(nullptr);
+
+        uint64_t frameId = cRepeat ? 0 : cFrameId;
+        cDevice->presentImage(cPresenter, cMode, frameId, cPresentStatus);
+      });
+
+      m_parent->FlushCsChunk();
+    }
+
+    {
+#ifdef __ANDROID__
+      D3D9PresentUnlocked unlocked(m_parent);
+#endif
+      SyncFrameLatency();
+    }
+
+    for (uint32_t i = 1; i < m_backBuffers.size(); i++)
+      m_backBuffers[i]->Swap(m_backBuffers[i - 1].ptr());
+
+    m_parent->m_flags.set(D3D9DeviceFlag::DirtyFramebuffer);
+  }
+
   void D3D9SwapChainEx::PresentImage(UINT SyncInterval) {
+    if (presentDepth() == 2) {
+      PresentImageDeep(SyncInterval);
+      return;
+    }
 #ifdef __ANDROID__
     static const bool statsOn = env::getEnvVar("DXVK_PRESENT_STATS") == "1";  // read after the host set it
     g_presentStats.on = statsOn;
     const double tStart = g_presentStats.on ? D3D9PresentStats::now() : 0;
+    if (g_presentStats.on) { g_presentStats.lockWait += g_presentLocked - g_presentEntry; g_presentStats.preStart += tStart - g_presentLocked; }
 #endif
     m_parent->EndFrame();
     m_parent->Flush();
@@ -1009,7 +1148,7 @@ namespace dxvk {
           DxvkStatCounters d = now.diff(g_presentStats.counters);
           double wall = t1 - g_presentStats.wallStart;
           Logger::info(str::format("present: ", n * 1000.0 / wall, " fps, per frame ", g_presentStats.total / n,
-            " ms: submit wait ", g_presentStats.submit / n, " acquire ", g_presentStats.acquire / n, " relock ", g_presentStats.relock / n, " (before acquire ", g_presentStats.preAcq / n, " acquire call ", g_presentStats.acqOnly / n, ")",
+            " ms: device lock wait ", g_presentStats.lockWait / n, " pre ", g_presentStats.preStart / n, " submit wait ", g_presentStats.submit / n, " acquire ", g_presentStats.acquire / n, " relock ", g_presentStats.relock / n, " (before acquire ", g_presentStats.preAcq / n, " acquire call ", g_presentStats.acqOnly / n, ")",
             " latency wait ", g_presentStats.latency / n, " | gpu idle ", d.getCtr(DxvkStatCounter::GpuIdleTicks) / 1000.0 / n,
             " ms, gpu syncs ", d.getCtr(DxvkStatCounter::GpuSyncCount) / n, " (", d.getCtr(DxvkStatCounter::GpuSyncTicks) / 1000.0 / n,
             " ms), cs syncs ", d.getCtr(DxvkStatCounter::CsSyncCount) / n, " (", d.getCtr(DxvkStatCounter::CsSyncTicks) / 1000.0 / n,
@@ -1037,27 +1176,55 @@ namespace dxvk {
   void D3D9SwapChainEx::SynchronizePresent() {
     // Recreate swap chain if the previous present call failed
     VkResult status = m_device->waitForSubmission(&m_presentStatus);
+    VkResult ring = DrainPresents();
 
-    if (status != VK_SUCCESS)
+    if (status != VK_SUCCESS || (ring != VK_SUCCESS && ring != VK_SUBOPTIMAL_KHR))
       RecreateSwapChain();
+  }
+
+  // DXVK_PRESENT_DEPTH=2: wait for every present in flight; returns the first hard error, else SUCCESS.
+  VkResult D3D9SwapChainEx::DrainPresents() {
+    VkResult res = m_device->waitForSubmission(&m_presentStatus);
+    VkResult out = VK_SUCCESS;
+    for (auto& st : m_presentRing) {
+      VkResult r = m_device->waitForSubmission(&st);
+      if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR && out == VK_SUCCESS)
+        out = r;
+    }
+    (void)res;
+    return out;
+  }
+
+  void D3D9SwapChainEx::ResetPresentStatuses() {
+    m_presentStatus.result = VK_SUCCESS;
+    for (auto& st : m_presentRing)
+      st.result = VK_SUCCESS;
   }
 
 #ifdef __ANDROID__
   bool D3D9SwapChainEx::AndroidWindowResized() {
+    // Against the window size of the last check, not the swap chain's: the host may give the window smaller buffers
+    // than the window (hw_scale), and then the two never match - the swap chain was recreated, with a GPU idle wait,
+    // every frame.
     uint32_t width = 0, height = 0;
     wsi::getWindowSize(m_window, &width, &height);
+    static uint32_t lastW = 0, lastH = 0;
+    if (!width || !height || (width == lastW && height == lastH)) return false;
+    const bool first = !lastW;
+    lastW = width;
+    lastH = height;
     VkExtent2D extent = m_wctx->presenter->info().imageExtent;
-    return width && height && (width != extent.width || height != extent.height);
+    return !first || width != extent.width || height != extent.height;
   }
 #endif
 
 
   void D3D9SwapChainEx::RecreateSwapChain() {
     // Ensure that we can safely destroy the swap chain
-    m_device->waitForSubmission(&m_presentStatus);
+    DrainPresents();
     m_device->waitForIdle();
 
-    m_presentStatus.result = VK_SUCCESS;
+    ResetPresentStatuses();
 
     PresenterDesc presenterDesc;
     presenterDesc.imageExtent     = GetPresentExtent();
@@ -1086,10 +1253,10 @@ namespace dxvk {
 
   void D3D9SwapChainEx::CreatePresenter() {
     // Ensure that we can safely destroy the swap chain
-    m_device->waitForSubmission(&m_presentStatus);
+    DrainPresents();
     m_device->waitForIdle();
 
-    m_presentStatus.result = VK_SUCCESS;
+    ResetPresentStatuses();
 
     PresenterDesc presenterDesc;
     presenterDesc.imageExtent     = GetPresentExtent();
@@ -1300,6 +1467,8 @@ namespace dxvk {
       maxFrameLatency = std::min(maxFrameLatency, m_frameLatencyCap);
 
     maxFrameLatency = std::min(maxFrameLatency, m_presentParams.BackBufferCount + 1);
+    if (presentDepth() == 2)
+      maxFrameLatency = std::max(maxFrameLatency, 2u);  // one frame queued while the GPU renders the previous
     return maxFrameLatency;
   }
 

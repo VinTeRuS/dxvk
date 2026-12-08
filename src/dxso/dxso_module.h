@@ -58,6 +58,7 @@ namespace dxvk {
     uint32_t usedSamplers() { return m_usedSamplers; }
 
     uint32_t usedRTs() { return m_usedRTs; }
+    bool relaxedAny() const { return m_relaxedAny; }
 
     uint32_t maxDefinedConstant() { return m_maxDefinedConst; }
 
@@ -79,6 +80,7 @@ namespace dxvk {
     DxsoIsgn        m_isgn;
     uint32_t        m_usedSamplers;
     uint32_t        m_usedRTs;
+    bool            m_relaxedAny = false;
     uint32_t        m_textureTypes;
 
     DxsoShaderMetaInfo   m_meta;

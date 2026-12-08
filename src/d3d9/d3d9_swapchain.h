@@ -167,6 +167,8 @@ namespace dxvk {
     bool                      m_partialCopy = false;
 
     DxvkSubmitStatus          m_presentStatus;
+    DxvkSubmitStatus          m_presentRing[3];  // DXVK_PRESENT_DEPTH=2
+    uint64_t                  m_presentSeq = 0;
 
     uint32_t                  m_frameLatencyCap = 0;
 
@@ -194,6 +196,9 @@ namespace dxvk {
     void PresentImage(UINT PresentInterval);
 
     void SynchronizePresent();
+    VkResult DrainPresents();
+    void ResetPresentStatuses();
+    void PresentImageDeep(UINT SyncInterval);
 
     void RecreateSwapChain();
 

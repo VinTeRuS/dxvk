@@ -12,6 +12,8 @@ namespace dxvk {
    */
   struct DxsoModuleInfo {
     DxsoOptions options;
+    // Mali fp16 variant: decorate safe pixel shader float math RelaxedPrecision
+    bool relaxPrecision = false;
   };
 
 }

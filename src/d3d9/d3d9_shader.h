@@ -37,6 +37,10 @@ namespace dxvk {
       return m_shader;
     }
 
+    Rc<DxvkShader> GetShaderFp16() const {
+      return m_shaderFp16;
+    }
+
     std::string GetName() const {
       return m_shader->debugName();
     }
@@ -73,6 +77,7 @@ namespace dxvk {
     uint32_t              m_maxDefinedConst;
 
     Rc<DxvkShader>        m_shader;
+    Rc<DxvkShader>        m_shaderFp16;
 
   };
 

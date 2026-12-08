@@ -240,6 +240,8 @@ namespace dxvk {
      */
     Rc<DxvkShader> compile();
 
+    bool relaxedAny() const { return m_relaxedAny; }
+
     const DxsoIsgn& isgn() { return m_isgn; }
     const DxsoIsgn& osgn() { return m_osgn; }
 
@@ -253,6 +255,7 @@ namespace dxvk {
   private:
 
     DxsoModuleInfo             m_moduleInfo;
+    bool                       m_relaxedAny = false;
     DxsoProgramInfo            m_programInfo;
     const DxsoAnalysisInfo*    m_analysis;
     const D3D9ConstantLayout*  m_layout;

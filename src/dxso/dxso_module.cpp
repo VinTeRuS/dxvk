@@ -47,7 +47,9 @@ namespace dxvk {
     // after that.
     m_usedRTs = compiler->usedRTs();
 
-    return compiler->compile();
+    auto shader = compiler->compile();
+    m_relaxedAny = compiler->relaxedAny();
+    return shader;
   }
 
   void DxsoModule::runAnalyzer(

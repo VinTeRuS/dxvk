@@ -1,3 +1,4 @@
+#define SPV_ENABLE_UTILITY_CODE 1
 #include "dxso_compiler.h"
 
 #include "dxso_analysis.h"
@@ -8,8 +9,11 @@
 #include "../d3d9/d3d9_spec_constants.h"
 #include "../d3d9/d3d9_fixed_function.h"
 #include "dxso_util.h"
+#include "../util/util_env.h"
 
 #include <cfloat>
+#include <unordered_map>
+#include <vector>
 
 namespace dxvk {
 
@@ -222,6 +226,276 @@ namespace dxvk {
   }
 
 
+
+  // Mali fp16 pass: decorate float32 results of pixel shader math RelaxedPrecision, except
+  // values that (transitively, via Private/Function variables) feed texture coordinates, depth,
+  // derivatives, compares, int conversions, bitcasts or pow/exp/log/trig/sqrt/div/normalize.
+  // Returns the number of decorated ids.
+  static uint32_t relaxPrecisionPass(SpirvCodeBuffer& buf) {
+    const uint32_t* c = buf.data();
+    const uint32_t n = buf.dwords();
+    const uint32_t bound = c[3];
+
+    struct Ins { uint32_t off; uint32_t op; uint32_t len; bool inFunc; };
+    std::vector<Ins> ins;
+    bool inFunc = false;
+    for (uint32_t o = 5; o < n; o += (c[o] >> 16)) {
+      uint32_t op = c[o] & 0xffff;
+      if (op == spv::OpFunction) inFunc = true;
+      ins.push_back({ o, op, c[o] >> 16, inFunc });
+      if (op == spv::OpFunctionEnd) inFunc = false;
+    }
+
+    std::vector<int32_t> def(bound, -1);
+    std::vector<uint32_t> typeKind(bound, 0);       // 1: float32 scalar/vector
+    std::vector<uint32_t> ptrSC(bound, ~0u), varSC(bound, ~0u), ptrTo(bound, 0);
+    std::vector<uint32_t> chainBase(bound, 0), chainIdx(bound, 0), chainDepth(bound, 0);
+    std::vector<uint32_t> vecComp(bound, 0);
+    std::vector<uint8_t> varFull(bound, 0);
+    struct Store { uint32_t ins, block, slot, value; bool whole, dyn; };
+    std::unordered_map<uint32_t, std::vector<Store>> storesTo;
+    std::vector<uint32_t> blockOf(ins.size(), 0);
+    std::vector<uint32_t> fragDepthVars;
+    std::vector<uint32_t> typeOf(bound, 0);
+
+    for (uint32_t i = 0; i < ins.size(); i++) {
+      const uint32_t* w = c + ins[i].off;
+      bool hr = false, ht = false;
+      spv::HasResultAndType(spv::Op(ins[i].op), &hr, &ht);
+      uint32_t res = hr ? w[ht ? 2 : 1] : 0;
+      if (hr) def[res] = i;
+      if (hr && ht) typeOf[res] = w[1];
+      switch (ins[i].op) {
+        case spv::OpTypeFloat:  if (w[2] == 32) typeKind[res] = 1; break;
+        case spv::OpTypeVector: if (typeKind[w[2]] == 1) typeKind[res] = 1; vecComp[res] = w[3]; break;
+        case spv::OpTypePointer: ptrSC[res] = w[2]; ptrTo[res] = w[3]; break;
+        case spv::OpVariable: varSC[res] = w[3]; break;
+        case spv::OpAccessChain:
+          chainBase[res] = w[3];
+          chainIdx[res] = ins[i].len > 4 ? w[4] : 0;
+          chainDepth[res] = ins[i].len - 4;
+          break;
+        case spv::OpDecorate:
+          if (w[2] == spv::DecorationBuiltIn && w[3] == spv::BuiltInFragDepth) fragDepthVars.push_back(w[1]);
+          break;
+        default: break;
+      }
+    }
+    // Resolve a pointer to (variable, slot, whole). slot: 0 = whole variable, else the id of
+    // the first (constant or dynamic) index; dyn marks a non-constant index.
+    std::vector<uint8_t> isConst(bound, 0);
+    for (auto& i : ins)
+      if (i.op == spv::OpConstant) isConst[c[i.off + 2]] = 1;
+    struct Ptr { uint32_t var, slot; bool whole; bool dyn; };
+    auto ptrOf = [&](uint32_t id) {
+      Ptr p = { 0, 0, true, false };
+      if (id < bound && varSC[id] == ~0u && chainBase[id]) {
+        p.slot = chainIdx[id];
+        p.whole = false;
+        p.dyn = !isConst[p.slot] || chainDepth[id] > 1;
+        id = chainBase[id];
+      }
+      p.var = (id < bound && varSC[id] != ~0u) ? id : 0u;
+      return p;
+    };
+    auto baseVar = [&](uint32_t id) { return ptrOf(id).var; };
+
+    // Straight-line code (no loops, single function) lets us track reaching stores per load.
+    uint32_t nFuncs = 0; bool loops = false;
+    for (auto& i : ins) {
+      if (i.op == spv::OpFunction) nFuncs++;
+      if (i.op == spv::OpLoopMerge) loops = true;
+    }
+    const bool precise = nFuncs == 1 && !loops;
+    uint32_t blk = 0;
+    for (uint32_t k = 0; k < ins.size(); k++) {
+      auto& i = ins[k];
+      if (i.op == spv::OpLabel) blk++;
+      blockOf[k] = blk;
+      if (i.op == spv::OpStore && i.inFunc) {
+        Ptr p = ptrOf(c[i.off + 1]);
+        if (p.var) storesTo[p.var].push_back({ k, blk, p.slot, c[i.off + 2], p.whole, p.dyn });
+      }
+    }
+
+    // Per-component "must stay fp32" mask for every id (bit c = component c).
+    std::vector<uint8_t> full(bound, 0);
+    std::vector<uint32_t> work;
+    auto comps = [&](uint32_t id) -> uint32_t {
+      if (id >= bound) return 1;
+      uint32_t t = typeOf[id];
+      return (t < bound && vecComp[t]) ? vecComp[t] : 1;
+    };
+    auto taint = [&](uint32_t id, uint32_t m) {
+      if (id >= bound) return;
+      m &= (1u << comps(id)) - 1u;
+      if (m & ~uint32_t(full[id])) { full[id] |= m; work.push_back(id); }
+    };
+    auto taintVarAll = [&](uint32_t v) {
+      if (!varFull[v]) { varFull[v] = 1; work.push_back(v); }
+    };
+    auto taintRange = [&](const Ins& i, uint32_t from) {
+      for (uint32_t k = from; k < i.len; k++) taint(c[i.off + k], 0xF);
+    };
+
+    for (auto& i : ins) {
+      if (!i.inFunc) continue;
+      const uint32_t* w = c + i.off;
+      uint32_t op = i.op;
+      if ((op >= spv::OpImageSampleImplicitLod && op <= spv::OpImageSampleProjDrefExplicitLod)
+       || op == spv::OpImageFetch || op == spv::OpImageGather || op == spv::OpImageDrefGather
+       || op == spv::OpImageRead) {
+        taintRange(i, 4);
+      } else if (op >= spv::OpDPdx && op <= spv::OpFwidthCoarse) {
+        taint(w[2], 0xF);
+      } else if (op == spv::OpFDiv || op == spv::OpFRem || op == spv::OpFMod) {
+        taint(w[2], 0xF);
+      } else if (op >= spv::OpFOrdEqual && op <= spv::OpFUnordGreaterThanEqual) {
+        taint(w[3], 0xF); taint(w[4], 0xF);   // compares (slt/sge -> select) flip on any rounding of an operand
+      } else if (op == spv::OpBranchConditional) {
+        taint(w[1], 0xF);   // compares only matter at full precision when they steer control flow / discard
+      } else if (op == spv::OpConvertFToU || op == spv::OpConvertFToS || op == spv::OpBitcast) {
+        taint(w[3], 0xF);
+      } else if (op == spv::OpExtInst) {
+        uint32_t e = w[4];
+        if ((e >= 1 && e <= 3) || (e >= 8 && e <= 10) || (e >= 13 && e <= 32) || e == 66 || e == 67 || e == 69 || e == 70 || e == 71 || e == 72)
+          taint(w[2], 0xF);
+      } else if (op == spv::OpStore) {
+        uint32_t v = baseVar(w[1]);
+        for (uint32_t d : fragDepthVars) if (d == v) taint(w[2], 0xF);
+      }
+    }
+
+    while (!work.empty()) {
+      uint32_t id = work.back(); work.pop_back();
+      if (varSC[id] != ~0u) {
+        auto it = storesTo.find(id);
+        if (it != storesTo.end()) for (auto& st : it->second) taint(st.value, 0xF);
+        continue;
+      }
+      if (def[id] < 0) continue;
+      const Ins& i = ins[def[id]];
+      if (!i.inFunc) continue;
+      const uint32_t* w = c + i.off;
+      const uint32_t m = full[id];
+      switch (i.op) {
+        case spv::OpLoad: {
+          Ptr p = ptrOf(w[3]);
+          uint32_t v = p.var;
+          if (!v || !(varSC[v] == spv::StorageClassPrivate || varSC[v] == spv::StorageClassFunction)) break;
+          auto it = storesTo.find(v);
+          if (it == storesTo.end()) break;
+          if (!precise) { taintVarAll(v); break; }
+          // Walk earlier stores backwards; stop at one in the same block that overwrites the slot.
+          uint32_t lk = uint32_t(def[id]);
+          for (size_t q = it->second.size(); q-- > 0;) {
+            const Store& st = it->second[q];
+            if (st.ins > lk) continue;
+            bool match = p.whole || p.dyn || st.dyn || st.whole || st.slot == p.slot;
+            if (!match) continue;
+            taint(st.value, comps(st.value) == comps(id) ? m : 0xF);
+            bool kills = st.block == blockOf[lk] && (st.whole || (!p.whole && !p.dyn && !st.dyn && st.slot == p.slot));
+            if (kills) break;
+          }
+        } break;
+        case spv::OpAccessChain: case spv::OpLabel: break;
+        case spv::OpCompositeExtract:
+          if (comps(w[3]) > 1 && i.len == 5) taint(w[3], 1u << w[4]); else taint(w[3], 0xF);
+          break;
+        case spv::OpCompositeInsert:
+          if (comps(id) > 1 && i.len == 6) {
+            if (m & (1u << w[5])) taint(w[3], 1);
+            taint(w[4], m & ~(1u << w[5]));
+          } else { taint(w[3], 0xF); taint(w[4], 0xF); }
+          break;
+        case spv::OpVectorShuffle: {
+          uint32_t na = comps(w[3]);
+          for (uint32_t k = 0; k + 5 < i.len; k++) {
+            if (!(m & (1u << k))) continue;
+            uint32_t ix = w[5 + k];
+            if (ix == 0xFFFFFFFFu) continue;
+            if (ix < na) taint(w[3], 1u << ix); else taint(w[4], 1u << (ix - na));
+          }
+        } break;
+        case spv::OpCompositeConstruct: {
+          uint32_t off = 0;
+          for (uint32_t k = 3; k < i.len; k++) {
+            uint32_t pc = comps(w[k]);
+            taint(w[k], (m >> off) & ((1u << pc) - 1u));
+            off += pc;
+          }
+        } break;
+        case spv::OpSelect: taint(w[4], m); taint(w[5], m); break;
+        case spv::OpCopyObject: taint(w[3], m); break;
+        case spv::OpFAdd: case spv::OpFSub: case spv::OpFMul: case spv::OpFNegate:
+          taint(w[3], m); if (i.len > 4) taint(w[4], m);
+          break;
+        case spv::OpVectorTimesScalar: taint(w[3], m); taint(w[4], 0x1); break;
+        case spv::OpExtInst: {
+          uint32_t e = w[4];
+          if (e == 66 || e == 67 || e == 68 || e == 69 || e == 70 || e == 71 || e == 72) taintRange(i, 5);
+          else for (uint32_t k = 5; k < i.len; k++) taint(c[i.off + k], m);
+        } break;
+        default: taintRange(i, 3); break;
+      }
+    }
+
+    // Collect ids to decorate.
+    std::vector<uint32_t> out;
+    for (auto& i : ins) {
+      const uint32_t* w = c + i.off;
+      uint32_t op = i.op;
+      if (!i.inFunc || typeKind[w[1] < bound ? w[1] : 0] != 1) continue;
+      bool ok = false;
+      switch (op) {
+        case spv::OpFAdd: case spv::OpFSub: case spv::OpFMul: case spv::OpFNegate:
+        case spv::OpVectorTimesScalar: case spv::OpDot: case spv::OpExtInst: case spv::OpSelect:
+        case spv::OpCompositeConstruct: case spv::OpCompositeExtract: case spv::OpVectorShuffle:
+        case spv::OpLoad: case spv::OpCopyObject: case spv::OpPhi:
+        case spv::OpConvertSToF: case spv::OpConvertUToF:
+          ok = true; break;
+        default:
+          ok = (op >= spv::OpImageSampleImplicitLod && op <= spv::OpImageSampleProjDrefExplicitLod)
+            || op == spv::OpImageFetch || op == spv::OpImageGather;
+      }
+      if (ok && !full[w[2]]) out.push_back(w[2]);
+    }
+    if (out.empty()) return 0;
+
+    // Annotations must precede the first type/constant instruction.
+    uint32_t pos = n;
+    for (auto& i : ins) if (i.op >= 19 && i.op <= 66) { pos = i.off; break; }
+    std::vector<uint32_t> dec;
+    for (uint32_t id : out) {
+      dec.push_back((3u << 16) | spv::OpDecorate); dec.push_back(id); dec.push_back(spv::DecorationRelaxedPrecision);
+    }
+    std::vector<uint32_t> nw(c, c + pos);
+    nw.insert(nw.end(), dec.begin(), dec.end());
+    if (env::getEnvVar("DXVK_MALI_FP16_EMULATE") == "1") {
+      // Desktop emulation of Mali fp16: result X = op(...) becomes tmp = op(...); X = OpQuantizeToF16 tmp.
+      std::vector<uint8_t> isOut(bound, 0);
+      for (uint32_t id : out) isOut[id] = 1;
+      uint32_t nb = bound;
+      for (auto& i : ins) {
+        if (i.off < pos) continue;
+        const uint32_t* w = c + i.off;
+        bool hr = false, ht = false;
+        spv::HasResultAndType(spv::Op(i.op), &hr, &ht);
+        bool q = i.inFunc && ht && i.op != spv::OpPhi && w[2] < bound && isOut[w[2]];
+        if (!q) { nw.insert(nw.end(), w, w + i.len); continue; }
+        uint32_t tmp = nb++;
+        size_t at = nw.size();
+        nw.insert(nw.end(), w, w + i.len);
+        nw[at + 2] = tmp;
+        nw.push_back((4u << 16) | spv::OpQuantizeToF16); nw.push_back(w[1]); nw.push_back(w[2]); nw.push_back(tmp);
+      }
+      nw[3] = nb;
+    } else
+    nw.insert(nw.end(), c + pos, c + n);
+    buf = SpirvCodeBuffer(uint32_t(nw.size()), nw.data());
+    return uint32_t(out.size());
+  }
+
   Rc<DxvkShader> DxsoCompiler::compile() {
     DxvkShaderCreateInfo info;
     info.stage = m_programInfo.shaderStage();
@@ -235,7 +509,15 @@ namespace dxvk {
     if (m_programInfo.type() == DxsoProgramTypes::PixelShader)
       info.flatShadingInputs = m_ps.flatShadingMask;
 
-    return new DxvkShader(info, m_module.compile());
+    SpirvCodeBuffer code = m_module.compile();
+
+    if (m_moduleInfo.relaxPrecision && m_programInfo.type() == DxsoProgramTypes::PixelShader) {
+      uint32_t cnt = relaxPrecisionPass(code);
+      m_relaxedAny = cnt != 0;
+      Logger::debug(str::format("Mali fp16: relaxed ", cnt, " ids (", code.dwords(), " dwords)"));
+    }
+
+    return new DxvkShader(info, std::move(code));
   }
 
   void DxsoCompiler::emitInit() {

@@ -2,6 +2,8 @@
 
 #include <dxvk_present_frag.h>
 #include <dxvk_present_frag_blit.h>
+#include <dxvk_present_frag_easu.h>
+#include <dxvk_present_frag_rcas.h>
 #include <dxvk_present_frag_ms.h>
 #include <dxvk_present_frag_ms_amd.h>
 #include <dxvk_present_frag_ms_blit.h>
@@ -34,6 +36,8 @@ namespace dxvk {
     vk->vkDestroyShaderModule(vk->device(), m_shaderFsCopy.stageInfo.module, nullptr);
     vk->vkDestroyShaderModule(vk->device(), m_shaderFsMsBlit.stageInfo.module, nullptr);
     vk->vkDestroyShaderModule(vk->device(), m_shaderFsMsResolve.stageInfo.module, nullptr);
+    vk->vkDestroyShaderModule(vk->device(), m_shaderFsEasu.stageInfo.module, nullptr);
+    vk->vkDestroyShaderModule(vk->device(), m_shaderFsRcas.stageInfo.module, nullptr);
 
     vk->vkDestroyPipelineLayout(vk->device(), m_pipelineLayout, nullptr);
     vk->vkDestroyDescriptorSetLayout(vk->device(), m_setLayout, nullptr);
@@ -71,6 +75,18 @@ namespace dxvk {
     if (m_cursorBuffer)
       uploadCursorImage(ctx);
 
+    // Android ports: DXVK_FSR=1 upscales a smaller source with FSR 1 (EASU into an intermediate image, RCAS into
+    // the swap chain image below). Anything else (equal size, MSAA source, no env) takes the unchanged path.
+    static const bool fsrEnabled = env::getEnvVar("DXVK_FSR") == "1";
+    uint32_t fsrPass = 0;
+
+    if (fsrEnabled && srcView->image()->info().sampleCount == VK_SAMPLE_COUNT_1_BIT
+     && srcRect.extent.width <= dstRect.extent.width && srcRect.extent.height <= dstRect.extent.height
+     && srcRect.extent != dstRect.extent) {
+      runEasu(ctx, srcView, srcColorSpace, srcRect, dstRect.extent);
+      fsrPass = 2;
+    }
+
     VkImageMemoryBarrier2 barrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
     barrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
     barrier.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -107,10 +123,102 @@ namespace dxvk {
 
     ctx.cmd->cmdBeginRendering(&renderInfo);
 
-    performDraw(ctx,
-      dstView, dstColorSpace, dstRect,
-      srcView, srcColorSpace, srcRect,
-      VK_FALSE);
+    if (fsrPass) {
+      performDraw(ctx,
+        dstView, dstColorSpace, dstRect,
+        m_fsrView, srcColorSpace, VkRect2D { { 0, 0 }, dstRect.extent },
+        VK_FALSE, fsrPass);
+    } else {
+      performDraw(ctx,
+        dstView, dstColorSpace, dstRect,
+        srcView, srcColorSpace, srcRect,
+        VK_FALSE);
+    }
+  }
+
+
+  void DxvkSwapchainBlitter::runEasu(
+    const DxvkContextObjects& ctx,
+    const Rc<DxvkImageView>&  srcView,
+          VkColorSpaceKHR     srcColorSpace,
+          VkRect2D            srcRect,
+          VkExtent2D          outExtent) {
+    VkFormat format = srcView->info().format;
+
+    if (!m_fsrImage || m_fsrImage->info().format != format
+     || m_fsrImage->info().extent.width != outExtent.width
+     || m_fsrImage->info().extent.height != outExtent.height) {
+      DxvkImageCreateInfo imageInfo = { };
+      imageInfo.type = VK_IMAGE_TYPE_2D;
+      imageInfo.format = format;
+      imageInfo.sampleCount = VK_SAMPLE_COUNT_1_BIT;
+      imageInfo.extent = { outExtent.width, outExtent.height, 1u };
+      imageInfo.numLayers = 1u;
+      imageInfo.mipLevels = 1u;
+      imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+      imageInfo.stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+      imageInfo.access = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+      imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+      imageInfo.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+      imageInfo.debugName = "FSR EASU output";
+
+      m_fsrImage = m_device->createImage(imageInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+
+      DxvkImageViewKey viewInfo = { };
+      viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+      viewInfo.format = format;
+      viewInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+      viewInfo.aspects = VK_IMAGE_ASPECT_COLOR_BIT;
+      viewInfo.mipIndex = 0u;
+      viewInfo.mipCount = 1u;
+      viewInfo.layerIndex = 0u;
+      viewInfo.layerCount = 1u;
+
+      m_fsrView = m_fsrImage->createView(viewInfo);
+    }
+
+    // The previous frame's RCAS read of this image must be done before it is overwritten
+    VkImageMemoryBarrier2 barrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    barrier.newLayout = m_fsrImage->pickLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = m_fsrImage->handle();
+    barrier.subresourceRange = m_fsrView->imageSubresources();
+
+    VkDependencyInfo depInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+    depInfo.imageMemoryBarrierCount = 1;
+    depInfo.pImageMemoryBarriers = &barrier;
+    ctx.cmd->cmdPipelineBarrier(DxvkCmdBuffer::ExecBuffer, &depInfo);
+
+    VkRenderingAttachmentInfo attachmentInfo = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+    attachmentInfo.imageView = m_fsrView->handle();
+    attachmentInfo.imageLayout = m_fsrImage->pickLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    attachmentInfo.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachmentInfo.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+    VkRenderingInfo renderInfo = { VK_STRUCTURE_TYPE_RENDERING_INFO };
+    renderInfo.renderArea.extent = outExtent;
+    renderInfo.layerCount = 1u;
+    renderInfo.colorAttachmentCount = 1;
+    renderInfo.pColorAttachments = &attachmentInfo;
+
+    ctx.cmd->cmdBeginRendering(&renderInfo);
+    performDraw(ctx, m_fsrView, VK_COLOR_SPACE_PASS_THROUGH_EXT, VkRect2D { { 0, 0 }, outExtent },
+      srcView, srcColorSpace, srcRect, VK_FALSE, 1u);
+    ctx.cmd->cmdEndRendering();
+
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
+    barrier.oldLayout = m_fsrImage->pickLayout(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    barrier.newLayout = m_fsrImage->info().layout;
+    ctx.cmd->cmdPipelineBarrier(DxvkCmdBuffer::ExecBuffer, &depInfo);
   }
 
 
@@ -276,7 +384,8 @@ namespace dxvk {
     const Rc<DxvkImageView>&  srcView,
           VkColorSpaceKHR     srcColorSpace,
           VkRect2D            srcRect,
-          VkBool32            enableBlending) {
+          VkBool32            enableBlending,
+          uint32_t            fsrPass) {
     if (unlikely(m_device->isDebugEnabled())) {
       ctx.cmd->cmdInsertDebugUtilsLabel(DxvkCmdBuffer::ExecBuffer,
         vk::makeLabel(0xdcc0f0, "Swapchain blit"));
@@ -324,6 +433,11 @@ namespace dxvk {
     key.needsGamma = m_gammaView != nullptr && !m_gammaPlaceholder;
     key.needsBlit = dstRect.extent != srcRect.extent;
     key.needsBlending = enableBlending;
+    key.fsrPass = fsrPass;
+    if (fsrPass == 1u) {
+      key.dstSpace = VK_COLOR_SPACE_PASS_THROUGH_EXT;
+      key.needsGamma = VK_FALSE;
+    }
 
     VkPipeline pipeline = getPipeline(key);
 
@@ -513,6 +627,10 @@ namespace dxvk {
       sizeof(dxvk_present_frag), dxvk_present_frag);
     createShaderModule(m_shaderFsMsBlit, VK_SHADER_STAGE_FRAGMENT_BIT,
       sizeof(dxvk_present_frag_ms_blit), dxvk_present_frag_ms_blit);
+    createShaderModule(m_shaderFsEasu, VK_SHADER_STAGE_FRAGMENT_BIT,
+      sizeof(dxvk_present_frag_easu), dxvk_present_frag_easu);
+    createShaderModule(m_shaderFsRcas, VK_SHADER_STAGE_FRAGMENT_BIT,
+      sizeof(dxvk_present_frag_rcas), dxvk_present_frag_rcas);
 
     if (m_device->features().amdShaderFragmentMask) {
       createShaderModule(m_shaderFsMsResolve, VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -601,7 +719,7 @@ namespace dxvk {
     const DxvkSwapchainPipelineKey& key) {
     auto vk = m_device->vkd();
 
-    static const std::array<VkSpecializationMapEntry, 7> specMap = {{
+    static const std::array<VkSpecializationMapEntry, 8> specMap = {{
       { 0, offsetof(SpecConstants, sampleCount),  sizeof(VkSampleCountFlagBits) },
       { 1, offsetof(SpecConstants, gammaBound),   sizeof(VkBool32) },
       { 2, offsetof(SpecConstants, srcSpace),     sizeof(VkColorSpaceKHR) },
@@ -609,6 +727,7 @@ namespace dxvk {
       { 4, offsetof(SpecConstants, dstSpace),     sizeof(VkColorSpaceKHR) },
       { 5, offsetof(SpecConstants, dstIsSrgb),    sizeof(VkBool32) },
       { 6, offsetof(SpecConstants, bilinear),     sizeof(VkBool32) },
+      { 7, offsetof(SpecConstants, rcasCon),      sizeof(float) },
     }};
 
     SpecConstants specConstants = { };
@@ -620,6 +739,11 @@ namespace dxvk {
     specConstants.dstIsSrgb = lookupFormatInfo(key.dstFormat)->flags.test(DxvkFormatFlag::ColorSpaceSrgb);
     static const bool bilinear = env::getEnvVar("DXVK_PRESENT_BILINEAR") == "1";
     specConstants.bilinear = bilinear;
+    static const float rcasSharpness = [] {
+      std::string s = env::getEnvVar("DXVK_FSR_SHARPNESS");
+      return s.empty() ? 0.2f : float(std::atof(s.c_str()));
+    }();
+    specConstants.rcasCon = std::exp2(-rcasSharpness);
 
     // Avoid redundant color space conversions if color spaces
     // and images properties match and we don't do a resolve
@@ -641,6 +765,11 @@ namespace dxvk {
       blitStages[1] = key.needsBlit ? m_shaderFsBlit.stageInfo : m_shaderFsCopy.stageInfo;
     else
       blitStages[1] = key.needsBlit ? m_shaderFsMsBlit.stageInfo : m_shaderFsMsResolve.stageInfo;
+
+    if (key.fsrPass == 1u)
+      blitStages[1] = m_shaderFsEasu.stageInfo;
+    else if (key.fsrPass == 2u)
+      blitStages[1] = m_shaderFsRcas.stageInfo;
 
     blitStages[1].pSpecializationInfo = &specInfo;
 

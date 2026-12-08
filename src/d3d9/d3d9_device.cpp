@@ -7336,6 +7336,12 @@ namespace dxvk {
     if (likely(UseProgrammablePS())) {
       UploadConstants<DxsoProgramTypes::PixelShader>();
 
+      if (unlikely(m_maliFp16)) {
+        auto* ps = GetCommonShader(m_state.pixelShader);
+        if (ps->GetShaderFp16() != nullptr && WantFp16Ps(ps) != m_psFp16Bound)
+          BindShader<DxsoProgramTypes::PixelShader>(ps);
+      }
+
       const uint32_t psTextureMask = usedTextureMask & ((1u << caps::MaxTexturesPS) - 1u);
       const uint32_t fetch4        = m_fetch4             & psTextureMask;
       const uint32_t projected     = m_projectionBitfield & psTextureMask;
@@ -7479,10 +7485,60 @@ namespace dxvk {
   }
 
 
+  static bool IsLowPrecisionSafeFormat(D3D9Format f) {
+    switch (f) {
+      case D3D9Format::A8R8G8B8: case D3D9Format::X8R8G8B8: case D3D9Format::A8B8G8R8:
+      case D3D9Format::X8B8G8R8: case D3D9Format::R5G6B5: case D3D9Format::X1R5G5B5:
+      case D3D9Format::A1R5G5B5: case D3D9Format::A4R4G4B4: case D3D9Format::X4R4G4B4:
+      case D3D9Format::A8: case D3D9Format::L8: case D3D9Format::A8L8:
+      case D3D9Format::DXT1: case D3D9Format::DXT2: case D3D9Format::DXT3:
+      case D3D9Format::DXT4: case D3D9Format::DXT5: case D3D9Format::A16B16G16R16F:
+      case D3D9Format::A2B10G10R10: case D3D9Format::A2R10G10B10:
+      case D3D9Format::V8U8: case D3D9Format::Q8W8V8U8: case D3D9Format::NULL_FORMAT:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+
+  // The fp16 pixel shader variant is only valid if every sampled texture and every
+  // written render target has a format that is itself low precision (no fp32 / depth data).
+  bool D3D9DeviceEx::WantFp16Ps(const D3D9CommonShader* pShader) const {
+    if (pShader->GetShaderFp16() == nullptr)
+      return false;
+
+    const D3D9ShaderMasks masks = pShader->GetShaderMask();
+
+    for (uint32_t i = 0; i < caps::MaxTexturesPS; i++) {
+      if (!(masks.samplerMask & (1u << i)))
+        continue;
+      auto* tex = GetCommonTexture(m_state.textures[i]);
+      if (tex != nullptr && !IsLowPrecisionSafeFormat(tex->Desc()->Format))
+        return false;
+    }
+
+    for (uint32_t i = 0; i < m_state.renderTargets.size(); i++) {
+      if (!(masks.rtMask & (1u << i)) || m_state.renderTargets[i] == nullptr)
+        continue;
+      if (!IsLowPrecisionSafeFormat(m_state.renderTargets[i]->GetCommonTexture()->Desc()->Format))
+        return false;
+    }
+
+    return true;
+  }
+
+
   template <DxsoProgramType ShaderStage>
   void D3D9DeviceEx::BindShader(
   const D3D9CommonShader*                 pShaderModule) {
     auto shader = pShaderModule->GetShader();
+
+    if constexpr (ShaderStage == DxsoProgramTypes::PixelShader) {
+      m_psFp16Bound = WantFp16Ps(pShaderModule);
+      if (m_psFp16Bound)
+        shader = pShaderModule->GetShaderFp16();
+    }
 
     if (unlikely(shader->needsLibraryCompile()))
       m_dxvkDevice->requestCompileShader(shader);

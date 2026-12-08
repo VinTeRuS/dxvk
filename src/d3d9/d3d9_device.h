@@ -943,6 +943,11 @@ namespace dxvk {
     void BindShader(
       const D3D9CommonShader*                 pShaderModule);
 
+    bool WantFp16Ps(const D3D9CommonShader* pShader) const;
+
+    bool m_maliFp16 = env::getEnvVar("DXVK_MALI_FP16") == "1";
+    bool m_psFp16Bound = false;
+
     void BindInputLayout();
 
     void BindVertexBuffer(

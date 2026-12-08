@@ -45,6 +45,8 @@ namespace dxvk {
     VkBool32 needsGamma = VK_FALSE;
     /// Bit indicating whether alpha blending is required
     VkBool32 needsBlending = VK_FALSE;
+    /// Android ports: 0 normal, 1 FSR EASU into the intermediate image, 2 FSR RCAS into the swap chain.
+    uint32_t fsrPass = 0;
 
     size_t hash() const {
       DxvkHashState hash;
@@ -56,6 +58,7 @@ namespace dxvk {
       hash.add(uint32_t(needsBlit));
       hash.add(uint32_t(needsGamma));
       hash.add(uint32_t(needsBlending));
+      hash.add(fsrPass);
       return hash;
     }
 
@@ -67,7 +70,8 @@ namespace dxvk {
           && dstFormat == other.dstFormat
           && needsBlit == other.needsBlit
           && needsGamma == other.needsGamma
-          && needsBlending == other.needsBlending;
+          && needsBlending == other.needsBlending
+          && fsrPass == other.fsrPass;
     }
   };
 
@@ -168,6 +172,7 @@ namespace dxvk {
       VkColorSpaceKHR dstSpace;
       VkBool32 dstIsSrgb;
       VkBool32 bilinear;  // Android ports: DXVK_PRESENT_BILINEAR=1 skips the Catmull-Rom upscale (one tap a pixel)
+      float rcasCon;      // FSR RCAS: exp2(-sharpness)
     };
 
     struct PushConstants {
@@ -188,6 +193,10 @@ namespace dxvk {
     ShaderModule        m_shaderFsBlit;
     ShaderModule        m_shaderFsMsResolve;
     ShaderModule        m_shaderFsMsBlit;
+    ShaderModule        m_shaderFsEasu;
+    ShaderModule        m_shaderFsRcas;
+    Rc<DxvkImage>       m_fsrImage;  // EASU output, at the present rect's size
+    Rc<DxvkImageView>   m_fsrView;
 
     dxvk::mutex         m_mutex;
     Rc<DxvkBuffer>      m_gammaBuffer;
@@ -218,7 +227,15 @@ namespace dxvk {
       const Rc<DxvkImageView>&          srcView,
             VkColorSpaceKHR             srcColorSpace,
             VkRect2D                    srcRect,
-            VkBool32                    enableBlending);
+            VkBool32                    enableBlending,
+            uint32_t                    fsrPass = 0);
+
+    void runEasu(
+      const DxvkContextObjects&         ctx,
+      const Rc<DxvkImageView>&          srcView,
+            VkColorSpaceKHR             srcColorSpace,
+            VkRect2D                    srcRect,
+            VkExtent2D                  outExtent);
 
     void uploadGammaImage(
       const DxvkContextObjects&         ctx);
