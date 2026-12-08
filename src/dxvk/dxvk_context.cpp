@@ -4922,8 +4922,9 @@ namespace dxvk {
           e.second = true;
         if (!e.second && e.first >= 600u)
           depthInfo.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        else
-          e.first++;
+        else if (++e.first == 600u && !e.second)
+          Logger::info(str::format("Tiler: depth ", depthTarget.view->image()->info().extent.width, "x",
+            depthTarget.view->image()->info().extent.height, " never loaded in 600 passes: store skipped"));
       }
 
       if (ops.depthOps.loadOpD == VK_ATTACHMENT_LOAD_OP_CLEAR)
