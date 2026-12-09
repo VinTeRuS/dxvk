@@ -6372,7 +6372,16 @@ namespace dxvk {
       if (!pResource->NeedsUpload(subresource))
         continue;
 
-      this->FlushImage(pResource, subresource);
+      // Android port: an upload whose staging memory cannot be allocated (Adreno with Qualcomm's driver) threw out of
+      // the draw call and ended the game. Skip it instead and leave the texture dirty, so a later draw retries it.
+      try {
+        this->FlushImage(pResource, subresource);
+      } catch (const DxvkError& e) {
+        static uint32_t logged = 0;
+        if (logged++ < 20)
+          Logger::err(str::format("D3D9: managed texture upload failed, retried later: ", e.message()));
+        return;
+      }
     }
 
     pResource->ClearDirtyBoxes();
