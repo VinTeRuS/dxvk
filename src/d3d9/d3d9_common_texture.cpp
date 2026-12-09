@@ -672,8 +672,8 @@ namespace dxvk {
       return;
 
     auto lock = m_device->LockDevice();
-    m_device->UploadManagedTexture(this);
-    m_device->MarkTextureUploaded(this);
+    if (m_device->UploadManagedTexture(this))
+      m_device->MarkTextureUploaded(this);
   }
 
 

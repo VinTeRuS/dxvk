@@ -821,7 +821,7 @@ namespace dxvk {
 
     void UpdateTextureTypeMismatchesForTexture(uint32_t stateSampler);
 
-    void UploadManagedTexture(D3D9CommonTexture* pResource);
+    bool UploadManagedTexture(D3D9CommonTexture* pResource);  // false: failed, still needs upload
 
     void UploadManagedTextures(uint32_t mask);
 

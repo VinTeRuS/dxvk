@@ -6367,7 +6367,7 @@ namespace dxvk {
   }
 
 
-  void D3D9DeviceEx::UploadManagedTexture(D3D9CommonTexture* pResource) {
+  bool D3D9DeviceEx::UploadManagedTexture(D3D9CommonTexture* pResource) {
     for (uint32_t subresource = 0; subresource < pResource->CountSubresources(); subresource++) {
       if (!pResource->NeedsUpload(subresource))
         continue;
@@ -6380,7 +6380,7 @@ namespace dxvk {
         static uint32_t logged = 0;
         if (logged++ < 20)
           Logger::err(str::format("D3D9: managed texture upload failed, retried later: ", e.message()));
-        return;
+        return false;
       }
     }
 
@@ -6394,15 +6394,18 @@ namespace dxvk {
      && !pResource->IsAnySubresourceLocked()
      && pResource->GetFormatMapping().ConversionFormatInfo.FormatType == D3D9ConversionFormat_None)
       pResource->DestroyBuffer();
+    return true;
   }
 
 
   void D3D9DeviceEx::UploadManagedTextures(uint32_t mask) {
-    // Guaranteed to not be nullptr...
+    // Guaranteed to not be nullptr... A failed upload keeps its bit, so the next draw tries it again.
+    uint32_t failed = 0;
     for (uint32_t texIdx : bit::BitMask(mask))
-      UploadManagedTexture(GetCommonTexture(m_state.textures[texIdx]));
+      if (!UploadManagedTexture(GetCommonTexture(m_state.textures[texIdx])))
+        failed |= 1u << texIdx;
 
-    m_activeTexturesToUpload &= ~mask;
+    m_activeTexturesToUpload &= ~mask | failed;
   }
 
 
