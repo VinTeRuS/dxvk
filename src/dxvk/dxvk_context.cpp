@@ -1018,6 +1018,10 @@ namespace dxvk {
   VkImageView DxvkContext::nullImageView(VkImageViewType type) {
     if (likely(m_device->features().extRobustness2.nullDescriptor))
       return VK_NULL_HANDLE;
+    // A binding without a known view type (VK_IMAGE_VIEW_TYPE_MAX_ENUM) would index past the dummy views and crash
+    // (FlatOut 2 on Mali-G615 r44 / Mali-G52 r49 at race start): give it the 2D dummy.
+    if (uint32_t(type) > uint32_t(VK_IMAGE_VIEW_TYPE_CUBE_ARRAY))
+      type = VK_IMAGE_VIEW_TYPE_2D;
     return m_common->dummyResources().imageViewHandle(this, type);
   }
 
