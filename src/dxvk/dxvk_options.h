@@ -14,6 +14,10 @@ namespace dxvk {
     /// Enable state cache
     bool enableStateCache = true;
 
+    /// Upper limit of a memory chunk in MiB, 0 to keep the defaults.
+    /// Less memory allocated but unused, more allocations.
+    int32_t maxMemoryChunkSize = 0;
+
     /// Enable memory defragmentation
     Tristate enableMemoryDefrag = Tristate::Auto;
 

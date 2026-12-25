@@ -676,6 +676,10 @@ namespace dxvk {
           maxChunkSize = std::min(maxChunkSize, type.heap->properties.size / MinAllocationsPerHeap);
           maxChunkSize = std::max(maxChunkSize, selectedPool.maxChunkSize);
 
+          // A chunk size limit set by the user holds here too
+          if (m_device->config().maxMemoryChunkSize > 0)
+            maxChunkSize = selectedPool.maxChunkSize;
+
           // Unlike on system memory heaps, we want to try and fit in multiple
           // allocations into one chunk because these tend to get discarded often.
           minResourcesPerChunk = std::clamp(uint32_t(maxChunkSize / size), 1u, 3u);
@@ -1767,6 +1771,9 @@ namespace dxvk {
     // the heap. Might be useful on systems with small BAR.
     while (MinAllocationsPerHeap * size > type.heap->properties.size)
       size /= 2u;
+
+    if (int32_t limit = m_device->config().maxMemoryChunkSize; limit > 0)
+      size = std::min(size, VkDeviceSize(limit) << 20);
 
     // Always use at least the minimum chunk size
     return std::max(size, DxvkMemoryPool::MinChunkSize);
