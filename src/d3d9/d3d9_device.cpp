@@ -3151,6 +3151,13 @@ namespace dxvk {
       elements.emplace_back(element);
     }
 
+    // The geometry shader writes the destination buffer: wait for earlier draws that still read it
+    EmitCs([] (DxvkContext* ctx) {
+      ctx->emitGraphicsBarrier(
+        VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+        VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    });
+
     EmitCs([this,
       cVertexElements = std::move(elements),
       cVertexCount    = VertexCount,
@@ -5278,6 +5285,11 @@ namespace dxvk {
         cDstLayers        = convertedDstLayers,
         cSrcSlice         = std::move(slice.slice)
       ] (DxvkContext* ctx) {
+        // The conversion writes in a compute shader: wait for earlier draws that still read the image
+        ctx->emitGraphicsBarrier(
+          VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+
         auto contextObjects = ctx->beginExternalRendering();
 
         m_converter->ConvertFormat(contextObjects,
@@ -7194,8 +7206,16 @@ namespace dxvk {
 
     EmitCs([
       cSlot = slot,
-      cImageView = commonTex->GetSampleView(srgb)
+      cImageView = commonTex->GetSampleView(srgb),
+      cVertex    = shaderSampler.first == DxsoProgramType::VertexShader
     ](DxvkContext* ctx) mutable {
+      if (cVertex && cImageView != nullptr) {
+        // Render targets are created without the vertex stage
+        DxvkImageUsageInfo usage = { };
+        usage.stages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
+        ctx->ensureImageCompatibility(cImageView->image(), usage);
+      }
+
       VkShaderStageFlags stage = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
       ctx->bindResourceImageView(stage, cSlot, std::move(cImageView));
     });

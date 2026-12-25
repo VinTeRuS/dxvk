@@ -429,6 +429,19 @@ namespace dxvk {
     if (imageInfo.tiling == VK_IMAGE_TILING_OPTIMAL && imageInfo.sharing.mode == DxvkSharedHandleMode::None)
       imageInfo.layout = OptimizeLayout(imageInfo.usage);
 
+    // The barrier after a render pass waits in all stages listed here. Listing vertex or compute makes a tiler
+    // finish the fragment work of a pass before it starts the vertices of the next one. Only pixel shaders read
+    // render targets; BindTexture adds the vertex stage if one is ever bound to a vertex sampler. A transfer
+    // always changes these layouts, so it has a barrier of its own, and addImageLayoutTransition makes that one
+    // wait for the stages listed here. Transfer accesses go with the transfer stage. Back buffers are "shared"
+    // only in the sense of presentation, hence the check of the sharing mode.
+    if ((m_desc.Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL))
+     && imageInfo.layout != VK_IMAGE_LAYOUT_GENERAL && imageInfo.sharing.mode == DxvkSharedHandleMode::None) {
+      imageInfo.stages &= ~(VK_PIPELINE_STAGE_TRANSFER_BIT | m_device->GetEnabledShaderStages());
+      imageInfo.stages |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+      imageInfo.access &= ~(VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+    }
+
     // Check if we can actually create the image
     if (!CheckImageSupport(&imageInfo, imageInfo.tiling)) {
       throw DxvkError(str::format(

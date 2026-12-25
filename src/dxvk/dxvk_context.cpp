@@ -36,6 +36,16 @@ namespace dxvk {
     m_globalRwGraphicsBarrier.stages |= VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT
                                      |  VK_PIPELINE_STAGE_VERTEX_INPUT_BIT;
 
+    // After reads only, the next writer has to wait and nobody else: listing the vertex side here would make a tiler
+    // finish the fragment work of a pass before the vertices of the next one. D3D9 writes from no vertex stage
+    // except ProcessVertices, which has its own barrier (D3D9 only: D3D11 has vertex stage UAVs). Compute shares a
+    // queue with vertex work on Mali; the format conversions and compute clears wait on their own.
+    m_globalRoGraphicsBarrier.stages &= ~(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                                        | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
+                                        | VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT
+                                        | VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT
+                                        | VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT);
+
     m_globalRwGraphicsBarrier.access |= VK_ACCESS_INDIRECT_COMMAND_READ_BIT
                                      |  VK_ACCESS_INDEX_READ_BIT
                                      |  VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT
@@ -7099,8 +7109,14 @@ namespace dxvk {
         srcLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     }
 
+    // An access outside the standard stages of the image has to wait for those, compute also for earlier reads
+    VkPipelineStageFlags2 srcStages = dstStages;
+
+    if ((image.info().stages & dstStages) != dstStages || (dstStages & VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT))
+      srcStages |= image.info().stages;
+
     addImageLayoutTransition(image, subresources,
-      srcLayout, dstStages, 0,
+      srcLayout, srcStages, 0,
       dstLayout, dstStages, dstAccess);
   }
 
