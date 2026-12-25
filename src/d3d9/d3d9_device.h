@@ -1136,13 +1136,22 @@ namespace dxvk {
         m_csChunk = AllocCsChunk();
 
         if constexpr (AllowFlush)
-          ConsiderFlush(GpuFlushType::ImplicitWeakHint);
+          ConsiderPeriodicFlush();
 
         m_csChunk->push(command);
       }
     }
 
     void EmitCsChunk(DxvkCsChunkRef&& chunk);
+
+    // A submission in the middle of a render pass costs a tiler a store and a load of every attachment, so there
+    // only render target changes, queries, synchronization and present submit.
+    void ConsiderPeriodicFlush() {
+      if (!m_tiler)
+        ConsiderFlush(GpuFlushType::ImplicitWeakHint);
+    }
+
+    bool m_tiler = false;
 
     void FlushCsChunk() {
       if (likely(!m_csChunk->empty())) {
@@ -1451,6 +1460,9 @@ namespace dxvk {
     D3D9Cursor                      m_cursor;
 
     Com<D3D9Surface, false>         m_autoDepthStencil;
+    // The depth buffer last set, kept attached while the game sets none and the draw state could not use it anyway:
+    // unbinding it would only split the render pass (a store and a load of every attachment on a tiler)
+    Com<D3D9Surface, false>         m_keptDepthStencil;
 
     Com<D3D9SwapChainEx, false>     m_implicitSwapchain;
 

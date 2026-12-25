@@ -1973,6 +1973,19 @@ namespace dxvk {
   }
 
 
+  bool DxvkContext::isAttachmentImage(const DxvkImage* image) const {
+    for (uint32_t i = 0; i < MaxNumRenderTargets; i++) {
+      const auto& view = m_state.om.framebufferInfo.getColorTarget(i).view;
+
+      if (view != nullptr && view->image() == image)
+        return true;
+    }
+
+    const auto& depth = m_state.om.framebufferInfo.getDepthTarget().view;
+    return depth != nullptr && depth->image() == image;
+  }
+
+
   void DxvkContext::deferClear(
     const Rc<DxvkImageView>&        imageView,
           VkImageAspectFlags        clearAspects,
@@ -2022,23 +2035,37 @@ namespace dxvk {
 
   void DxvkContext::flushClears(
           bool                      useRenderPass) {
-    for (const auto& clear : m_deferredClears) {
+    // A multisampled image that the new render pass does not use keeps its clear pending: it becomes the load
+    // operation of the pass that does use it, not a pass of its own (a store and a load on a tiler). Shaders
+    // cannot read such an image here, and every other access goes through spillRenderPass(false).
+    size_t kept = 0;
+
+    for (size_t i = 0; i < m_deferredClears.size(); i++) {
+      const DxvkDeferredClear clear = m_deferredClears[i];
       int32_t attachmentIndex = -1;
 
       if (useRenderPass && m_state.om.framebufferInfo.isFullSize(clear.imageView))
         attachmentIndex = m_state.om.framebufferInfo.findAttachment(clear.imageView);
 
-      this->performClear(clear.imageView, attachmentIndex,
-        clear.discardAspects, clear.clearAspects, clear.clearValue);
+      if (useRenderPass && attachmentIndex < 0
+       && clear.imageView->image()->info().sampleCount != VK_SAMPLE_COUNT_1_BIT
+       && !isAttachmentImage(clear.imageView->image()))
+        m_deferredClears[kept++] = clear;
+      else
+        this->performClear(clear.imageView, attachmentIndex,
+          clear.discardAspects, clear.clearAspects, clear.clearValue);
     }
 
-    m_deferredClears.clear();
+    m_deferredClears.erase(m_deferredClears.begin() + kept, m_deferredClears.end());
   }
 
 
   void DxvkContext::flushSharedImages() {
     for (auto i = m_deferredClears.begin(); i != m_deferredClears.end(); ) {
-      if (i->imageView->image()->info().shared) {
+      // Back buffers are marked shared; a multisampled one is only ever resolved first, which runs the clear,
+      // so a submission need not (that was a pass of its own, then a load).
+      if (i->imageView->image()->info().shared
+       && i->imageView->image()->info().sampleCount == VK_SAMPLE_COUNT_1_BIT) {
         this->performClear(i->imageView, -1, i->discardAspects, i->clearAspects, i->clearValue);
         i = m_deferredClears.erase(i);
       } else {
@@ -2703,7 +2730,11 @@ namespace dxvk {
     VkRenderingAttachmentInfo attachmentInfo = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
     attachmentInfo.imageView = dstView->handle();
     attachmentInfo.imageLayout = dstLayout;
-    attachmentInfo.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    // Every pixel of the target is written below (a full-screen triangle, no discard): a tiler need not load it
+    bool covers = !dstOffsetsAdjusted[0].x && !dstOffsetsAdjusted[0].y && !dstOffsetsAdjusted[0].z
+      && dstExtent.width == imageExtent.width && dstExtent.height == imageExtent.height
+      && dstExtent.depth == imageExtent.depth;
+    attachmentInfo.loadOp = covers ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
     attachmentInfo.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 
     VkRenderingInfo renderingInfo = { VK_STRUCTURE_TYPE_RENDERING_INFO };
@@ -4726,6 +4757,10 @@ namespace dxvk {
 
       flushBarriers();
       endInternalDebugRegion();
+
+      // Clears kept back by flushClears must run before whatever needs the pass ended
+      if (!suspend)
+        this->flushClears(false);
     } else if (!suspend) {
       // We may end a previously suspended render pass
       if (m_flags.test(DxvkContextFlag::GpRenderPassSuspended)) {

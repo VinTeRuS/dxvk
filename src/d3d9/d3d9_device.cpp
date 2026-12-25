@@ -72,6 +72,10 @@ namespace dxvk {
     if (canSWVP)
       Logger::info("D3D9DeviceEx: Using extended constant set for software vertex processing.");
 
+    // ARM, Qualcomm, Imagination; DXVK_TILER=1 forces it (to check on a desktop GPU).
+    const uint32_t vendor = m_dxvkDevice->adapter()->deviceProperties().vendorID;
+    m_tiler = vendor == 0x13b5u || vendor == 0x5143u || vendor == 0x1010u || env::getEnvVar("DXVK_TILER") == "1";
+
     g_dxsoNoClipDistance = !m_dxvkDevice->features().core.features.shaderClipDistance;
 
     if (m_dxvkDevice->isDebugEnabled())
@@ -495,6 +499,7 @@ namespace dxvk {
       ResetState(pPresentationParameters);
       m_implicitSwapchain->DestroyBackBuffers();
       m_autoDepthStencil = nullptr;
+      m_keptDepthStencil = nullptr;
     } else {
       // Extended devices only reset the bound render targets
       for (uint32_t i = 0; i < caps::MaxSimultaneousRenderTargets; i++) {
@@ -2392,13 +2397,16 @@ namespace dxvk {
         [[fallthrough]];
         case D3DRS_STENCILENABLE:
         case D3DRS_ZENABLE:
-          if (likely(m_state.depthStencil != nullptr))
+          if (likely(m_state.depthStencil != nullptr || m_keptDepthStencil != nullptr))
             m_flags.set(D3D9DeviceFlag::DirtyFramebuffer);
 
           m_flags.set(D3D9DeviceFlag::DirtyDepthStencilState);
           break;
 
         case D3DRS_ZFUNC:
+          if (unlikely(m_state.depthStencil == nullptr) && m_keptDepthStencil != nullptr)
+            m_flags.set(D3D9DeviceFlag::DirtyFramebuffer);
+        [[fallthrough]];
         case D3DRS_TWOSIDEDSTENCILMODE:
         case D3DRS_STENCILFAIL:
         case D3DRS_STENCILZFAIL:
@@ -5277,7 +5285,7 @@ namespace dxvk {
       });
     }
     UnmapTextures();
-    ConsiderFlush(GpuFlushType::ImplicitWeakHint);
+    ConsiderPeriodicFlush();
   }
 
   void D3D9DeviceEx::EmitGenerateMips(
@@ -5462,7 +5470,7 @@ namespace dxvk {
     TrackBufferMappingBufferSequenceNumber(pResource);
 
     UnmapTextures();
-    ConsiderFlush(GpuFlushType::ImplicitWeakHint);
+    ConsiderPeriodicFlush();
     return D3D_OK;
   }
 
@@ -6690,7 +6698,23 @@ namespace dxvk {
     }
 
     bool dsvBound = false;
-    if (m_state.depthStencil != nullptr) {
+    D3D9Surface* depthStencil = m_state.depthStencil.ptr();
+    if (depthStencil != nullptr) {
+      m_keptDepthStencil = depthStencil;
+    } else if (m_keptDepthStencil != nullptr
+     && m_keptDepthStencil->GetCommonTexture()->GetType() == D3DRTYPE_SURFACE  // cannot be sampled
+     && !m_state.renderStates[D3DRS_STENCILENABLE]
+     && m_state.renderStates[D3DRS_ADAPTIVETESS_X] != uint32_t(D3D9Format::NVDB)
+     && (!m_state.renderStates[D3DRS_ZENABLE]
+      || (m_state.renderStates[D3DRS_ZFUNC] == D3DCMP_ALWAYS && !m_state.renderStates[D3DRS_ZWRITEENABLE]))) {
+      // No depth test or write either way: the attachment only keeps the render pass going. A smaller target
+      // (bloom) cannot share a pass with the targets the depth buffer serves, it would only load and store it.
+      VkExtent2D extent = m_keptDepthStencil->GetSurfaceExtent();
+      if (sampleCount == m_keptDepthStencil->GetCommonTexture()->GetImage()->info().sampleCount
+       && extent.width == renderArea.width && extent.height == renderArea.height)
+        depthStencil = m_keptDepthStencil.ptr();
+    }
+    if (depthStencil != nullptr) {
       // We only need to skip binding the DSV if it would shrink the render area
       // despite not being used, otherwise we might end up with unnecessary render pass spills
       bool anyDSStateEnabled = m_state.renderStates[D3DRS_ZENABLE]
@@ -6698,13 +6722,13 @@ namespace dxvk {
         || m_state.renderStates[D3DRS_STENCILENABLE]
         || m_state.renderStates[D3DRS_ADAPTIVETESS_X] == uint32_t(D3D9Format::NVDB);
 
-      VkExtent2D dsvExtent = m_state.depthStencil->GetSurfaceExtent();
+      VkExtent2D dsvExtent = depthStencil->GetSurfaceExtent();
       bool dsvLimitsRenderArea = dsvExtent.width < renderArea.width || dsvExtent.height < renderArea.height;
 
-      const DxvkImageCreateInfo& dsImageInfo = m_state.depthStencil->GetCommonTexture()->GetImage()->info();
+      const DxvkImageCreateInfo& dsImageInfo = depthStencil->GetCommonTexture()->GetImage()->info();
       const bool sampleCountMatches = sampleCount == VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM || sampleCount == dsImageInfo.sampleCount;
 
-      dsvBound = sampleCountMatches && (anyDSStateEnabled || !dsvLimitsRenderArea);
+      dsvBound = sampleCountMatches && (anyDSStateEnabled || !dsvLimitsRenderArea || m_state.depthStencil == nullptr);
       if (sampleCountMatches && anyDSStateEnabled && dsvExtent.width < renderArea.width && dsvExtent.height < renderArea.height) {
         // It's smaller on both axis, so the previous RTs no longer limit the size
         limitsRenderAreaMask = 0u;
@@ -6722,11 +6746,12 @@ namespace dxvk {
     }
 
     if (dsvBound) {
-      const bool depthWrite = m_state.renderStates[D3DRS_ZWRITEENABLE];
+      // (a kept buffer takes the writable layout it had while bound, so the pass goes on)
+      const bool depthWrite = m_state.renderStates[D3DRS_ZWRITEENABLE] || m_state.depthStencil == nullptr;
 
       attachments.depth = {
-        m_state.depthStencil->GetDepthStencilView(),
-        m_state.depthStencil->GetDepthStencilLayout(depthWrite, m_activeHazardsDS != 0, m_hazardLayout) };
+        depthStencil->GetDepthStencilView(),
+        depthStencil->GetDepthStencilLayout(depthWrite, m_activeHazardsDS != 0, m_hazardLayout) };
     }
 
     VkImageAspectFlags feedbackLoopAspects = 0u;

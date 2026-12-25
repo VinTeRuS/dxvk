@@ -1599,6 +1599,8 @@ namespace dxvk {
             VkImageAspectFlags        clearAspects,
             VkClearValue              clearValue);
 
+    bool isAttachmentImage(const DxvkImage* image) const;
+
     void deferClear(
       const Rc<DxvkImageView>&        imageView,
             VkImageAspectFlags        clearAspects,
