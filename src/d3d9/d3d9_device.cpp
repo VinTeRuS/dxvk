@@ -4829,6 +4829,11 @@ namespace dxvk {
     // DISCARD is also ignored for MANAGED and SYSTEMEM.
     // DISCARD is not ignored for non-DYNAMIC unlike what the docs say.
 
+    // With freeManagedCopies a managed texture has no CPU copy after its upload and a lock reads it back, waiting for the
+    // whole GPU. An application that discards the full subresource does not need the old contents.
+    const bool discardFreedCopy = m_d3d9Options.freeManagedCopies && pResource->IsManaged()
+                               && fullResource && (Flags & D3DLOCK_DISCARD);
+
     if (!fullResource || desc.Pool != D3DPOOL_DEFAULT)
       Flags &= ~D3DLOCK_DISCARD;
 
@@ -4845,6 +4850,7 @@ namespace dxvk {
     // Skip readback if we discard is specified. We can only do this for textures that have an associated Vulkan image.
     // Any other texture might write to the Vulkan staging buffer directly. (GetBackbufferData for example)
     needsReadback &= pResource->GetImage() != nullptr || !(Flags & D3DLOCK_DISCARD);
+    needsReadback &= !discardFreedCopy;
     pResource->SetNeedsReadback(Subresource, false);
 
     if (unlikely(pResource->GetMapMode() == D3D9_COMMON_TEXTURE_MAP_MODE_BACKED || needsReadback)) {
