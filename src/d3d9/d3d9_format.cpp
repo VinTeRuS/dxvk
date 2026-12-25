@@ -365,6 +365,11 @@ namespace dxvk {
         { VK_COMPONENT_SWIZZLE_R,    VK_COMPONENT_SWIZZLE_ZERO,
           VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE }};
 
+      case D3D9Format::AS44: return {
+        VK_FORMAT_ASTC_4x4_UNORM_BLOCK,
+        VK_FORMAT_ASTC_4x4_SRGB_BLOCK,
+        VK_IMAGE_ASPECT_COLOR_BIT };
+
       case D3D9Format::ATI2: return {
         VK_FORMAT_BC5_UNORM_BLOCK,
         VK_FORMAT_UNDEFINED,
@@ -449,6 +454,7 @@ namespace dxvk {
       case D3D9Format::DXT5:
       case D3D9Format::ATI1:
       case D3D9Format::ATI2:
+      case D3D9Format::AS44:
         return { 4, 4, 1 };
 
       case D3D9Format::YUY2:

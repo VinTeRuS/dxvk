@@ -1521,7 +1521,8 @@ namespace dxvk {
     // resources.
     VkDeviceSize maxUnusedMemory = pool.maxChunkSize;
 
-    if (&pool == &type.mappedPool)
+    // On an integrated GPU this is the RAM every other process needs.
+    if (&pool == &type.mappedPool && !isUnifiedMemory())
       maxUnusedMemory *= 4u;
 
     // Factor current memory allocation into the decision to free chunks
@@ -1745,6 +1746,11 @@ namespace dxvk {
   }
 
 
+  bool DxvkMemoryAllocator::isUnifiedMemory() const {
+    return m_device->properties().core.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+  }
+
+
   VkDeviceSize DxvkMemoryAllocator::determineMaxChunkSize(
     const DxvkMemoryType&       type,
           bool                  mappable) const {
@@ -1753,7 +1759,8 @@ namespace dxvk {
     // Prefer smaller chunks for host-visible allocations in order to
     // reduce the amount of address space required. We compensate for
     // the smaller size by allowing more unused memory on these heaps.
-    if (mappable)
+    // On an integrated GPU a chunk that is not full is lost RAM.
+    if (mappable || isUnifiedMemory())
       size /= env::is32BitHostPlatform() ? 16u : 4u;
 
     // Ensure that we can at least do 7  allocations to fill

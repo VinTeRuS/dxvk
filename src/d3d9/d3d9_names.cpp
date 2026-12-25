@@ -74,6 +74,7 @@ namespace dxvk {
       // Driver Hacks / Unofficial Formats
       ENUM_NAME(D3D9Format::ATI1);
       ENUM_NAME(D3D9Format::ATI2);
+      ENUM_NAME(D3D9Format::AS44);
       ENUM_NAME(D3D9Format::INST);
       ENUM_NAME(D3D9Format::DF24);
       ENUM_NAME(D3D9Format::DF16);

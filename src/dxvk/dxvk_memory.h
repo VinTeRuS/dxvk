@@ -1413,6 +1413,8 @@ namespace dxvk {
       const DxvkMemoryPool&       pool,
             DxvkMemoryAllocationStats& stats);
 
+    bool isUnifiedMemory() const;
+
     VkDeviceSize determineMaxChunkSize(
       const DxvkMemoryType&       type,
             bool                  mappable) const;

@@ -4532,6 +4532,7 @@ namespace dxvk {
     // Ensure we support real BC formats and unofficial vendor ones.
     // Android port: optional, GPUs without BC (Mali) get DXT decoded by the application.
     enabled.core.features.textureCompressionBC = supported.core.features.textureCompressionBC;
+    enabled.core.features.textureCompressionASTC_LDR = supported.core.features.textureCompressionASTC_LDR;
 
     // SM2 level hardware
     enabled.core.features.occlusionQueryPrecise = VK_TRUE;
@@ -7549,7 +7550,7 @@ namespace dxvk {
       case D3D9Format::A1R5G5B5: case D3D9Format::A4R4G4B4: case D3D9Format::X4R4G4B4:
       case D3D9Format::A8: case D3D9Format::L8: case D3D9Format::A8L8:
       case D3D9Format::DXT1: case D3D9Format::DXT2: case D3D9Format::DXT3:
-      case D3D9Format::DXT4: case D3D9Format::DXT5: case D3D9Format::A16B16G16R16F:
+      case D3D9Format::DXT4: case D3D9Format::DXT5: case D3D9Format::AS44: case D3D9Format::A16B16G16R16F:
       case D3D9Format::A2B10G10R10: case D3D9Format::A2R10G10B10:
       case D3D9Format::V8U8: case D3D9Format::Q8W8V8U8: case D3D9Format::NULL_FORMAT:
         return true;

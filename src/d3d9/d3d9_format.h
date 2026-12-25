@@ -82,6 +82,7 @@ namespace dxvk {
     // Driver Hacks / Unofficial Formats
     ATI1 = MAKEFOURCC('A', 'T', 'I', '1'),
     ATI2 = MAKEFOURCC('A', 'T', 'I', '2'),
+    AS44 = MAKEFOURCC('A', 'S', '4', '4'),  // ASTC 4x4, for hosts on GPUs without BC formats
     INST = MAKEFOURCC('I', 'N', 'S', 'T'),
     DF24 = MAKEFOURCC('D', 'F', '2', '4'),
     DF16 = MAKEFOURCC('D', 'F', '1', '6'),
