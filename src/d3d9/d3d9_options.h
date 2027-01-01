@@ -87,6 +87,11 @@ namespace dxvk {
     /// Use D32f for D24
     bool useD32forD24;
 
+    /// Clip against the first user clip plane by remapping the vertex depth, so that the plane becomes the near
+    /// plane, instead of relying on ClipDistance alone. Auto: on ARM's drivers, where scenes drawn with a clip plane
+    /// (mirrors) came out unclipped, and on GPUs without shaderClipDistance
+    Tristate clipPlaneDepth;
+
     /// Disable D3DFMT_A8 for render targets.
     /// Specifically to work around a game
     /// bug in The Sims 2 that happens on native too!

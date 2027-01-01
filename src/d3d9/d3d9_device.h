@@ -937,6 +937,10 @@ namespace dxvk {
 
     void PrepareDraw(D3DPRIMITIVETYPE PrimitiveType, bool UploadVBOs, bool UploadIBOs);
 
+    /// Depth remapped by a clip plane (D3D9Options::clipPlaneDepth): draws without the plane into the same depth
+    /// buffer need the same remapping
+    void TrackClipPlaneDepth();
+
     void EnsureSamplerLimit();
 
     template <DxsoProgramType ShaderStage>
@@ -1442,6 +1446,11 @@ namespace dxvk {
     Rc<D3D9ShaderModuleSet>         m_shaderModules;
 
     D3D9ConstantBuffer              m_vsClipPlanes;
+
+    D3D9ClipPlane                   m_depthPlane;                       ///< The scaled plane 0 of the last draws with one
+    bool                            m_depthPlaneActive = false;         ///< The clip plane is on and changes the depth
+    bool                            m_depthPlaneOnly   = false;         ///< It is off, but the depth buffer was drawn with it
+    const D3D9CommonTexture*        m_depthPlaneTarget = nullptr;       ///< Depth buffer drawn with it since its last clear
 
     D3D9ConstantBuffer              m_vsFixedFunction;
     D3D9ConstantBuffer              m_vsVertexBlend;

@@ -34,6 +34,7 @@
 namespace dxvk {
 
   extern bool g_dxsoNoClipDistance;  // dxso_compiler.cpp
+  extern bool g_dxsoClipPlaneDepth;
 
   D3D9DeviceEx::D3D9DeviceEx(
           D3D9InterfaceEx*       pParent,
@@ -77,6 +78,8 @@ namespace dxvk {
     m_tiler = vendor == 0x13b5u || vendor == 0x5143u || vendor == 0x1010u || env::getEnvVar("DXVK_TILER") == "1";
 
     g_dxsoNoClipDistance = !m_dxvkDevice->features().core.features.shaderClipDistance;
+    g_dxsoClipPlaneDepth = vendor == 0x13b5u || g_dxsoNoClipDistance;
+    applyTristate(g_dxsoClipPlaneDepth, m_d3d9Options.clipPlaneDepth);
 
     if (m_dxvkDevice->isDebugEnabled())
       m_annotation = new D3D9UserDefinedAnnotation(this);
@@ -1854,6 +1857,9 @@ namespace dxvk {
     if (unlikely(m_state.depthStencil == nullptr
             && (Flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL))))
       return D3DERR_INVALIDCALL;
+
+    if (Flags & D3DCLEAR_ZBUFFER && m_depthPlaneTarget == GetCommonTexture(m_state.depthStencil.ptr()))
+      m_depthPlaneTarget = nullptr;
 
     const auto& vp = m_state.viewport;
     const auto& sc = m_state.scissorRect;
@@ -6018,8 +6024,34 @@ namespace dxvk {
   }
 
 
+  void D3D9DeviceEx::TrackClipPlaneDepth() {
+    const bool enabled = m_state.renderStates[D3DRS_CLIPPLANEENABLE] != 0;
+
+    // Changes m_depthPlaneActive
+    if (enabled && !m_depthPlaneOnly && unlikely(m_flags.test(D3D9DeviceFlag::DirtyClipPlanes)))
+      UpdateClipPlanes();
+
+    const D3D9CommonTexture* target = GetCommonTexture(m_state.depthStencil.ptr());
+    const bool only = !enabled && target != nullptr && target == m_depthPlaneTarget
+      && m_state.renderStates[D3DRS_ZENABLE];
+
+    if (unlikely(only != m_depthPlaneOnly)) {
+      m_depthPlaneOnly = only;
+      m_flags.set(D3D9DeviceFlag::DirtyRasterizerState);
+      m_flags.set(D3D9DeviceFlag::DirtyClipPlanes);
+
+      if (enabled)
+        UpdateClipPlanes();
+    }
+
+    if (enabled && m_depthPlaneActive && target != nullptr && m_state.renderStates[D3DRS_ZWRITEENABLE])
+      m_depthPlaneTarget = target;
+  }
+
+
   void D3D9DeviceEx::UpdateClipPlanes() {
     m_flags.clr(D3D9DeviceFlag::DirtyClipPlanes);
+    m_depthPlaneActive = false;
 
     auto mapPtr = m_vsClipPlanes.AllocSlice();
     auto dst = reinterpret_cast<D3D9ClipPlane*>(mapPtr);
@@ -6032,6 +6064,34 @@ namespace dxvk {
 
       if (clipPlane != D3D9ClipPlane())
         dst[clipPlaneCount++] = clipPlane;
+    }
+
+    // The vertex shader takes z = dot(position, plane 0) if the plane looks away from the camera (c > 0): z >= 0 is then
+    // the clip test. Scale the plane so that z <= w still holds at the far plane. For a pixel, the new depth grows with
+    // the old one, so the depth test gives the same result as long as the whole pass is drawn with the plane.
+    if (g_dxsoClipPlaneDepth && clipPlaneCount) {
+      float* p = dst[0].coeff;
+      const float farthest = std::abs(p[0]) + std::abs(p[1]) + p[2] + p[3];
+      if (p[2] > 0.0f && farthest > 0.0f) {
+        D3D9ClipPlane scaled = dst[0];
+        for (uint32_t i = 0; i < 4; i++)
+          scaled.coeff[i] /= farthest;
+        dst[0] = scaled;
+        m_depthPlane = scaled;
+        m_depthPlaneActive = true;
+      }
+    }
+
+    // The vertex shader sees a plane, the plane count stays 0
+    if (m_depthPlaneOnly) {
+      dst[0] = m_depthPlane;
+
+      for (uint32_t i = 1; i < caps::MaxClipPlanes; i++)
+        dst[i] = D3D9ClipPlane();
+
+      if (m_specInfo.set<SpecClipPlaneCount>(0u))
+        m_flags.set(D3D9DeviceFlag::DirtySpecializationEntries);
+      return;
     }
 
     // Write the rest to 0 for GPL.
@@ -7022,7 +7082,8 @@ namespace dxvk {
     DxvkRasterizerState state = { };
     state.cullMode        = DecodeCullMode(D3DCULL(rs[D3DRS_CULLMODE]));
     state.depthBiasEnable = IsDepthBiasEnabled();
-    state.depthClipEnable = true;
+    // Nothing is cut off a draw that only follows the depth of a clip plane
+    state.depthClipEnable = !m_depthPlaneOnly;
     state.frontFace       = VK_FRONT_FACE_CLOCKWISE;
     state.polygonMode     = DecodeFillMode(D3DFILLMODE(rs[D3DRS_FILLMODE]));
     state.flatShading     = m_state.renderStates[D3DRS_SHADEMODE] == D3DSHADE_FLAT;
@@ -7349,6 +7410,9 @@ namespace dxvk {
 
     if (unlikely(m_flags.test(D3D9DeviceFlag::DirtyDepthStencilState)))
       BindDepthStencilState();
+
+    if (g_dxsoClipPlaneDepth)
+      TrackClipPlaneDepth();
 
     if (unlikely(m_flags.test(D3D9DeviceFlag::DirtyRasterizerState)))
       BindRasterizerState();
