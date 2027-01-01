@@ -736,6 +736,9 @@ namespace dxvk {
   // then ignored. Set by D3D9DeviceEx from the device features.
   bool g_dxsoNoClipDistance = false;
 
+  // Clip against plane 0 through the depth, see D3D9Options::clipPlaneDepth. Also set by D3D9DeviceEx.
+  bool g_dxsoClipPlaneDepth = false;
+
   void DxsoCompiler::emitVsInit() {
     if (!g_dxsoNoClipDistance)
       m_module.enableCapability(spv::CapabilityClipDistance);
@@ -3806,13 +3809,17 @@ void DxsoCompiler::emitControlFlowGenericLoop(
     m_bindings.push_back(binding);
 
     // Declare output array for clip distances
-    uint32_t clipDistArray = m_module.newVar(
-      m_module.defPointerType(
-        m_module.defArrayType(floatType, clipPlaneCountId),
-        spv::StorageClassOutput),
-      spv::StorageClassOutput);
+    uint32_t clipDistArray = 0;
 
-    m_module.decorateBuiltIn(clipDistArray, spv::BuiltInClipDistance);
+    if (!g_dxsoNoClipDistance) {
+      clipDistArray = m_module.newVar(
+        m_module.defPointerType(
+          m_module.defArrayType(floatType, clipPlaneCountId),
+          spv::StorageClassOutput),
+        spv::StorageClassOutput);
+
+      m_module.decorateBuiltIn(clipDistArray, spv::BuiltInClipDistance);
+    }
 
     if (m_moduleInfo.options.invariantPosition)
       m_module.decorate(m_vs.oPos.id, spv::DecorationInvariant);
@@ -3846,6 +3853,23 @@ void DxsoCompiler::emitControlFlowGenericLoop(
         clipPlaneBlock, blockMembers.size(), blockMembers.data()));
 
       DxsoRegisterValue dist = emitDot(position, plane);
+
+      if (i == 0 && g_dxsoClipPlaneDepth) {
+        // All planes are 0 when clipping is off, so this does not need the plane count
+        const uint32_t zIndex = 2;
+        uint32_t planeZ = m_module.opCompositeExtract(floatType, plane.id, 1, &zIndex);
+        uint32_t oldZ = m_module.opCompositeExtract(floatType, position.id, 1, &zIndex);
+        uint32_t useDepth = m_module.opFOrdGreaterThan(boolType, planeZ, m_module.constf32(0.0f));
+        uint32_t newZ = m_module.opSelect(floatType, useDepth, dist.id, oldZ);
+
+        // The depth does it all: draws that must not be cut off turn the depth clipping off
+        dist.id = m_module.opSelect(floatType, useDepth, m_module.constf32(0.0f), dist.id);
+
+        m_module.opStore(positionPtr, m_module.opCompositeInsert(vec4Type, newZ, position.id, 1, &zIndex));
+      }
+
+      if (g_dxsoNoClipDistance)
+        continue;
 
       uint32_t clipPlaneEnabled = m_module.opULessThan(boolType, m_module.constu32(i), clipPlaneCount);
 
@@ -3949,7 +3973,7 @@ void DxsoCompiler::emitControlFlowGenericLoop(
       m_vs.functionId, 0, nullptr);
     this->emitLinkerOutputSetup();
 
-    if (!g_dxsoNoClipDistance)
+    if (!g_dxsoNoClipDistance || g_dxsoClipPlaneDepth)
       this->emitVsClipping();
 
     this->emitFunctionEnd();
